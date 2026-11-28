@@ -1,0 +1,115 @@
+#!/bin/sh
+# rpcd 后端：ubus 对象 luci.speedlimit
+. /usr/share/libubox/jshn.sh
+
+CORE=/usr/sbin/speedlimit
+
+unit2mbit() {
+	# $1=值 $2=单位 → Mbit（保留3位小数）
+	awk -v v="${1:-0}" -v u="${2:-mbit}" 'BEGIN{
+		f=1;
+		if (u=="kbit" || u=="kbps") f=0.001;
+		else if (u=="gbit" || u=="gbps") f=1000;
+		printf "%.3f", v*f
+	}'
+}
+
+call_status() {
+	printf '{"live":%s,"lists":%s}' "$($CORE live 2>/dev/null)" "$($CORE lists 2>/dev/null)"
+}
+
+call_set_limit() {
+	local ip mac name down unit_dn up unit_up prio dn upn
+	json_get_var ip ip
+	json_get_var mac mac
+	json_get_var name name
+	json_get_var down down
+	json_get_var unit_dn unit_dn
+	json_get_var up up
+	json_get_var unit_up unit_up
+	json_get_var prio prio
+
+	[ -n "$ip" ] || { echo '{"ok":0,"error":"no ip"}'; return; }
+	dn=$(unit2mbit "${down:-0}" "${unit_dn:-mbit}")
+	upn=$(unit2mbit "${up:-0}" "${unit_up:-mbit}")
+	# 0 表示不限
+	case "${down:-0}" in 0|0.0|0.000|'') dn=0 ;; esac
+	case "${up:-0}" in 0|0.0|0.000|'') upn=0 ;; esac
+
+	local args="down=$dn up=$upn prio=${prio:-1}"
+	[ -n "$mac" ] && args="$args mac=$mac"
+	[ -n "$name" ] && args="$args name=$name"
+
+	# shellcheck disable=SC2086
+	$CORE set "$ip" $args >/dev/null 2>&1
+	echo '{"ok":1}'
+}
+
+call_kick() {
+	local ip mac minutes
+	json_get_var ip ip
+	json_get_var mac mac
+	json_get_var minutes minutes
+	[ -n "$minutes" ] || minutes=30
+	$CORE kick "$ip" "$mac" "$minutes" >/dev/null 2>&1
+	echo '{"ok":1}'
+}
+
+call_unkick() {
+	local ip mac
+	json_get_var ip ip
+	json_get_var mac mac
+	$CORE unkick "$ip" "$mac" >/dev/null 2>&1
+	echo '{"ok":1}'
+}
+
+call_black() {
+	local ip mac
+	json_get_var ip ip
+	json_get_var mac mac
+	$CORE black "$ip" "$mac" >/dev/null 2>&1
+	echo '{"ok":1}'
+}
+
+call_unblack() {
+	local ip mac
+	json_get_var ip ip
+	json_get_var mac mac
+	$CORE unblack "$ip" "$mac" >/dev/null 2>&1
+	echo '{"ok":1}'
+}
+
+call_apply() {
+	$CORE apply >/dev/null 2>&1
+	echo '{"ok":1}'
+}
+
+case "$1" in
+	list)
+		cat <<'EOF'
+{
+	"status": {},
+	"set_limit": { "ip": "str", "mac": "str", "name": "str", "down": "str", "unit_dn": "str", "up": "str", "unit_up": "str", "prio": "str" },
+	"kick": { "ip": "str", "mac": "str", "minutes": "str" },
+	"unkick": { "ip": "str", "mac": "str" },
+	"black": { "ip": "str", "mac": "str" },
+	"unblack": { "ip": "str", "mac": "str" },
+	"apply": {}
+}
+EOF
+		;;
+	call)
+		method="$2"
+		json_load "$(cat 2>/dev/null)" 2>/dev/null
+		case "$method" in
+			status)    call_status ;;
+			set_limit) call_set_limit ;;
+			kick)      call_kick ;;
+			unkick)    call_unkick ;;
+			black)     call_black ;;
+			unblack)   call_unblack ;;
+			apply)     call_apply ;;
+			*) echo '{"ok":0,"error":"unknown method"}' ;;
+		esac
+		;;
+esac

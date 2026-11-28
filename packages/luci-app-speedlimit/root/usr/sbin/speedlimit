@@ -1,0 +1,563 @@
+#!/bin/sh
+# speedlimit core - 限速 / 统计 / 踢下线 / 黑名单
+#
+# 设计要点（均由实测得出）：
+#  1) flow offload 会跳过 netfilter，所以限速只能用 tc（HTB）；
+#     nft limit/quota、MARK + tc filter fw 在 offload 命中后全部失效。
+#  2) 桥内转发不经过 br-lan 自身 root qdisc，必须绑到桥成员端口。
+#  3) 多端口时若逐端口建树，总量会被按端口重复计算；正确做法是
+#     下行：WAN ingress -> ifb，上行：LAN ingress -> ifb，各自为单一聚合 qdisc。
+#  4) 统计直接用 tc class 字节计数器，不受 offload 影响。
+
+COF=speedlimit
+DIR=/etc/speedlimit
+RUNDIR=/tmp/speedlimit
+LIVE=$RUNDIR/live.json
+SIGF=$RUNDIR/sig
+IDS=$DIR/ids
+USAGE=$DIR/usage
+TC=/sbin/tc
+LIB=/usr/lib/speedlimit
+T=speedlimit
+DL_H=10
+UP_H=20
+DEFCLS=9998
+DEFKBIT=1000000
+
+mkdir -p "$DIR" "$RUNDIR" 2>/dev/null
+
+log() { logger -t speedlimit "$*" 2>/dev/null; }
+cfg() { uci -q get "$COF.$1" 2>/dev/null; }
+mbit2kbit() { awk -v v="${1:-0}" 'BEGIN{printf "%d", v*1000}'; }
+valid_ip() { echo "$1" | grep -qE '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; }
+
+key_of() {
+	if [ -n "$1" ] && [ "$1" != "?" ]; then echo "$1"; else echo "ip:$2"; fi
+}
+
+wan_dev() {
+	local w
+	w=$(cfg settings.wan)
+	if [ -n "$w" ]; then echo "$w"; return 0; fi
+	w=$(uci -q get network.wan.device)
+	if [ -z "$w" ] && [ -d /sys/class/net/pppoe-wan ]; then w=pppoe-wan; fi
+	[ -z "$w" ] && w=eth1
+	echo "$w"
+}
+
+lan_ports() {
+	local lan explicit p
+	lan=$(cfg settings.lan); lan=${lan:-br-lan}
+	explicit=$(cfg settings.lan_port)
+	if [ -n "$explicit" ]; then echo "$explicit"; return 0; fi
+	for p in /sys/class/net/"$lan"/brif/*; do
+		[ -e "$p" ] && basename "$p"
+	done
+}
+
+lan_cidr() {
+	local lan
+	lan=$(cfg settings.lan); lan=${lan:-br-lan}
+	ip -4 -o addr show dev "$lan" 2>/dev/null | awk '{print $4; exit}'
+}
+
+in_lan() {
+	[ -n "$2" ] || return 0
+	awk -v ip="$1" -v cidr="$2" 'BEGIN{
+		split(cidr,a,"/"); bits=a[2]+0;
+		split(a[1],N,"."); n=split(ip,I,".");
+		if (n<4) exit 1;
+		ni=N[1]*16777216+N[2]*65536+N[3]*256+N[4];
+		ii=I[1]*16777216+I[2]*65536+I[3]*256+I[4];
+		b=2^(32-bits);
+		if (int(ni/b)!=int(ii/b)) exit 1;
+	}'
+}
+
+mwan3_active() {
+	[ -x /etc/init.d/mwan3 ] || return 1
+	pgrep -f "mwan3" >/dev/null 2>&1
+}
+
+have_ifb() {
+	[ -d /sys/module/ifb ] || modprobe ifb 2>/dev/null
+	[ -d /sys/module/ifb ]
+}
+
+ifb_up_dev() {
+	local d="$1"
+	ip link show "$d" >/dev/null 2>&1 || ip link add "$d" type ifb
+	ip link set "$d" up
+}
+
+# ---------------------------------------------------------------- tc 树
+tree_flush() {
+	local p
+	for p in $(lan_ports); do
+		$TC qdisc del dev "$p" root 2>/dev/null
+		$TC qdisc del dev "$p" ingress 2>/dev/null
+	done
+	local wan
+	wan=$(wan_dev)
+	[ -n "$wan" ] && $TC qdisc del dev "$wan" root 2>/dev/null
+}
+
+mk_root() { # $1=dev $2=handle $3=kbit
+	$TC qdisc add dev "$1" root handle "$2:" htb default $DEFCLS 2>/dev/null || return 1
+	$TC class add dev "$1" parent "$2:" classid "$2:1" htb rate "${3}kbit" ceil "${3}kbit" 2>/dev/null
+	$TC class add dev "$1" parent "$2:1" classid "$2:$DEFCLS" htb rate "${3}kbit" ceil "${3}kbit" \
+		prio 1 burst 256k cburst 256k 2>/dev/null
+}
+
+tree_build() {
+	local td tu wan p n share
+	td=$(mbit2kbit "$(cfg settings.total_down)"); [ "${td:-0}" -gt 0 ] 2>/dev/null || td=$DEFKBIT
+	tu=$(mbit2kbit "$(cfg settings.total_up)");   [ "${tu:-0}" -gt 0 ] 2>/dev/null || tu=$DEFKBIT
+	wan=$(wan_dev)
+
+	# 下行：每个 LAN 成员端口 egress 一棵 HTB（桥内转发只经过端口）
+	n=$(lan_ports | grep -c .); [ "$n" -gt 0 ] || n=1
+	share=$(( td / n ))
+	for p in $(lan_ports); do
+		mk_root "$p" "$DL_H" "$share"
+	done
+
+	# 上行：WAN egress 一棵 HTB，按客户端 mark 分类（LAN 口 ingress 打标）
+	if [ -n "$wan" ]; then
+		mk_root "$wan" "$UP_H" "$tu"
+		for p in $(lan_ports); do
+			$TC qdisc add dev "$p" handle ffff: ingress 2>/dev/null
+		done
+	fi
+}
+
+dl_devs() { lan_ports; }
+up_devs() { echo "$(wan_dev)"; }
+
+# ---------------------------------------------------------------- 主机表
+KNOWN=$DIR/known          # key|mac|ip|name|last_seen
+SNAP=$RUNDIR/hosts.new    # 本轮快照
+
+build_host_list() {
+		local mac ip name down up prio gd gu sec cidr key seen_file="$RUNDIR/.seen" seen_ip="$RUNDIR/.seen_ip"
+		local now know_tmp="$KNOWN.tmp"
+		now=$(date +%s)
+		: > "$seen_file"; : > "$seen_ip"; : > "$know_tmp"
+
+		cidr=$(lan_cidr)
+
+		# 1) 已配置主机（始终保留）
+		for sec in $(uci -q show "$COF" 2>/dev/null | sed -n "s/^$COF\.\([^.=]*\)=host$/\1/p"); do
+			mac=$(uci -q get "$COF.$sec.mac"); ip=$(uci -q get "$COF.$sec.ip")
+			name=$(uci -q get "$COF.$sec.name"); down=$(uci -q get "$COF.$sec.down")
+			up=$(uci -q get "$COF.$sec.up"); prio=$(uci -q get "$COF.$sec.prio")
+			gd=$(uci -q get "$COF.$sec.guarantee_down"); [ -n "$gd" ] || gd=$(uci -q get "$COF.$sec.gd")
+			gu=$(uci -q get "$COF.$sec.guarantee_up"); [ -n "$gu" ] || gu=$(uci -q get "$COF.$sec.gu")
+			valid_ip "$ip" || continue
+			key=$(key_of "$mac" "$ip")
+			grep -qxF "$key" "$seen_file" 2>/dev/null && continue
+			grep -qxF "$ip" "$seen_ip" 2>/dev/null && continue
+			echo "$key" >> "$seen_file"; echo "$ip" >> "$seen_ip"
+			echo "$key|${mac:-?}|$ip|${name:-$ip}|${down:-0}|${up:-0}|${prio:-1}|${gd:-0}|${gu:-0}"
+			[ -n "$mac" ] && echo "$key|${mac}|$ip|${name:-$ip}|$now" >> "$know_tmp"
+		done
+
+		# 2) 在线主机（ARP / DHCP 租约）
+		discover_hosts | sort -u | while IFS='|' read -r mac ip name; do
+			valid_ip "$ip" || continue
+			[ -n "$mac" ] || continue
+			[ "$mac" = "00:00:00:00:00:00" ] && continue
+			in_lan "$ip" "$cidr" || continue
+			key=$(key_of "$mac" "$ip")
+			grep -qxF "$key" "$seen_file" 2>/dev/null && continue
+			grep -qxF "$ip" "$seen_ip" 2>/dev/null && continue
+			echo "$key" >> "$seen_file"; echo "$ip" >> "$seen_ip"
+			echo "$key|$mac|$ip|${name:-$ip}|0|0|1|0|0"
+			echo "$key|$mac|$ip|${name:-$ip}|$now" >> "$know_tmp"
+		done
+
+		# 3) 离线但仍在 KNOWN 保留期内的主机（默认 24h），避免 ARP 抖动引起反复重建
+		local keep_sec
+		keep_sec=$(cfg settings.keep_offline); keep_sec=${keep_sec:-86400}
+		[ -f "$KNOWN" ] && awk -F'|' -v now="$now" -v keep="$keep_sec" '$5+0+keep > now' "$KNOWN" \
+			| while IFS='|' read -r key mac ip name ts; do
+				grep -qxF "$key" "$seen_file" 2>/dev/null && continue
+				grep -qxF "$ip" "$seen_ip" 2>/dev/null && continue
+				echo "$key" >> "$seen_file"; echo "$ip" >> "$seen_ip"
+				echo "$key|$mac|$ip|$name|0|0|1|0|0"
+			done
+
+		# 合并 KNOWN：本轮见到的更新 last_seen，其余保留未过期项
+		[ -f "$KNOWN" ] && awk -F'|' -v now="$now" -v keep="$keep_sec" '$5+0+keep > now' "$KNOWN" >> "$know_tmp"
+		sort -t'|' -k1,1 -u "$know_tmp" 2>/dev/null | awk -F'|' '!seen[$1]++' > "$KNOWN"
+		rm -f "$know_tmp"
+}
+
+discover_hosts() {
+	[ -f /tmp/dhcp.leases ] && awk '$2!=""{print $2"|"$3"|"$4}' /tmp/dhcp.leases
+	awk 'NR>1 && $4!="00:00:00:00:00:00" {print $4"|"$1}' /proc/net/arp
+}
+
+is_online() { grep -qiF "$1 " /proc/net/arp 2>/dev/null; }
+
+ids_get() { [ -f "$IDS" ] && awk -F'|' -v k="$1" '$1==k{print $2; exit}' "$IDS"; }
+
+usage_get() {
+	[ -f "$USAGE" ] || { echo "0 0"; return; }
+	awk -F'|' -v k="$1" '$1==k{ if ($2+$3 >= best) { best=$2+$3; d=$2; u=$3; f=1 } }
+		END { if (f) print d" "u; else print "0 0" }' "$USAGE"
+}
+
+# ---------------------------------------------------------------- 建类
+rebuild_hosts() {
+	local td tu id key mac ip name down up prio gd gu p dev mode
+	td=$(mbit2kbit "$(cfg settings.total_down)"); [ "${td:-0}" -gt 0 ] 2>/dev/null || td=$DEFKBIT
+	tu=$(mbit2kbit "$(cfg settings.total_up)");   [ "${tu:-0}" -gt 0 ] 2>/dev/null || tu=$DEFKBIT
+
+	mode=$(tree_flush; tree_build | tail -1)
+	mode=${mode#mode=}
+	: > "$IDS"
+
+	id=100
+	cp -f "$SNAP" "$RUNDIR/hosts.txt" 2>/dev/null
+	while IFS='|' read -r key mac ip name down up prio gd gu; do
+		[ -n "$ip" ] || continue
+		local rd rdk ruk rate_dn ceil_dn rate_up ceil_up prio_n
+		# 统一换算成整数 kbit 再比较（uci 里可能存成 8.000 这种小数）
+		rdk=$(mbit2kbit "$down")
+		ruk=$(mbit2kbit "$up")
+		gdk=$(mbit2kbit "$gd")
+		guk=$(mbit2kbit "$gu")
+
+		if [ "${gdk:-0}" -gt 0 ] 2>/dev/null; then rate_dn=$gdk
+		elif [ "${rdk:-0}" -gt 0 ] 2>/dev/null; then rate_dn=$(( rdk / 4 ))
+		else rate_dn=$(( td / 8 )); fi
+		[ "$rate_dn" -lt 100 ] && rate_dn=100
+
+		if [ "${rdk:-0}" -gt 0 ] 2>/dev/null; then ceil_dn=$rdk; else ceil_dn=$td; fi
+		[ "$ceil_dn" -gt "$td" ] && ceil_dn=$td
+		[ "$rate_dn" -gt "$ceil_dn" ] && rate_dn=$ceil_dn
+
+		if [ "${guk:-0}" -gt 0 ] 2>/dev/null; then rate_up=$guk
+		elif [ "${ruk:-0}" -gt 0 ] 2>/dev/null; then rate_up=$(( ruk / 4 ))
+		else rate_up=$(( tu / 8 )); fi
+		[ "$rate_up" -lt 100 ] && rate_up=100
+
+		if [ "${ruk:-0}" -gt 0 ] 2>/dev/null; then ceil_up=$ruk; else ceil_up=$tu; fi
+		[ "$ceil_up" -gt "$tu" ] && ceil_up=$tu
+		[ "$rate_up" -gt "$ceil_up" ] && rate_up=$ceil_up
+
+		case "$prio" in
+			0|high) prio_n=0 ;;
+			2|low)  prio_n=2 ;;
+			*)      prio_n=1 ;;
+		esac
+
+		# 下行：LAN 端口 egress，按目的 IP 分类
+		for dev in $(dl_devs); do
+			$TC class add dev "$dev" parent "$DL_H:1" classid "$DL_H:$id" \
+				htb rate "${rate_dn}kbit" ceil "${ceil_dn}kbit" prio "$prio_n" \
+				burst 32k cburst 32k 2>/dev/null
+			$TC qdisc add dev "$dev" parent "$DL_H:$id" fq_codel 2>/dev/null
+			$TC filter add dev "$dev" parent "$DL_H:" protocol ip prio 1 \
+				u32 match ip dst "$ip/32" flowid "$DL_H:$id" 2>/dev/null
+			# 上行打标：LAN 口 ingress 按源 IP 设 skb->mark = id
+			$TC filter add dev "$dev" parent ffff: protocol ip prio 2 \
+				u32 match ip src "$ip/32" action skbedit mark "$id" 2>/dev/null
+		done
+
+		# 上行：WAN egress，按 mark 分类
+		for dev in $(up_devs); do
+			$TC class add dev "$dev" parent "$UP_H:1" classid "$UP_H:$id" \
+				htb rate "${rate_up}kbit" ceil "${ceil_up}kbit" prio "$prio_n" \
+				burst 32k cburst 32k 2>/dev/null
+			$TC qdisc add dev "$dev" parent "$UP_H:$id" fq_codel 2>/dev/null
+			$TC filter add dev "$dev" parent "$UP_H:" protocol ip prio 1 \
+				handle "$id" fw flowid "$UP_H:$id" 2>/dev/null
+		done
+
+		echo "$key|$id" >> "$IDS"
+		id=$((id + 1))
+	done < "$SNAP"
+}
+
+# ---------------------------------------------------------------- 采样
+sample_dev() { $TC -s class show dev "$1" 2>/dev/null | awk -f "$LIB/sample.awk"; }
+
+sync_stats() {
+	local cur prev key p
+	local dl_now=$RUNDIR/now_dl up_now=$RUNDIR/now_up
+	: > "$dl_now"; : > "$up_now"
+
+	for p in $(dl_devs); do sample_dev "$p" >> "$dl_now"; done
+	for p in $(up_devs); do sample_dev "$p" >> "$up_now"; done
+
+	local now lastts dt
+	now=$(date +%s)
+	lastts=$(cat "$RUNDIR/last_ts" 2>/dev/null); lastts=${lastts:-0}
+	dt=$((now - lastts)); [ "$dt" -le 0 ] && dt=1
+	echo "$now" > "$RUNDIR/last_ts"
+
+	: > "$RUNDIR/rate_dl"; : > "$RUNDIR/rate_up"; : > "$RUNDIR/usage.upd"
+
+	while IFS='|' read -r key id; do
+		[ -n "$id" ] || continue
+		local cdl pdl cup pup ddl dup u bd bu
+		cdl=$(awk -v i="$id" '$1==i{s+=$2} END{print s+0}' "$dl_now"); cdl=${cdl:-0}
+		pdl=$(awk -v i="$id" '$1==i{s+=$2} END{print s+0}' "$RUNDIR/last_dl" 2>/dev/null); pdl=${pdl:-0}
+		cup=$(awk -v i="$id" '$1==i{s+=$2} END{print s+0}' "$up_now"); cup=${cup:-0}
+		pup=$(awk -v i="$id" '$1==i{s+=$2} END{print s+0}' "$RUNDIR/last_up" 2>/dev/null); pup=${pup:-0}
+
+		ddl=$((cdl - pdl)); [ "$ddl" -lt 0 ] && ddl=$cdl
+		dup=$((cup - pup)); [ "$dup" -lt 0 ] && dup=$cup
+
+		u=$(usage_get "$key"); bd=${u%% *}; bu=${u##* }
+		bd=$(( ${bd:-0} + ddl )); bu=$(( ${bu:-0} + dup ))
+		echo "$key|$bd|$bu" >> "$RUNDIR/usage.upd"
+		echo "$key $((ddl / dt))" >> "$RUNDIR/rate_dl"
+		echo "$key $((dup / dt))" >> "$RUNDIR/rate_up"
+	done < "$IDS"
+
+	# 合并：同键取较大值去重，更新已有键、保留孤儿键
+	usage_norm() {
+		awk -F'|' '{ k=$1; s=$2+$3; if (!(k in best) || s>best[k]) { best[k]=s; line[k]=$0 } }
+			END { for (k in line) print line[k] }' "$1" 2>/dev/null
+	}
+	usage_norm "$RUNDIR/usage.upd" > "$RUNDIR/usage.upd.n"
+	{ [ -f "$USAGE" ] && usage_norm "$USAGE"; } > "$RUNDIR/usage.base"
+	awk -F'|' 'NR==FNR{new[$1]=$0; next}
+		{ if ($1 in new) { print new[$1]; delete new[$1] } else print }
+		END { for (k in new) print new[k] }' "$RUNDIR/usage.upd.n" "$RUNDIR/usage.base" > "$USAGE.new" 2>/dev/null
+	[ -s "$USAGE.new" ] && mv -f "$USAGE.new" "$USAGE"
+	mv -f "$dl_now" "$RUNDIR/last_dl"
+	mv -f "$up_now" "$RUNDIR/last_up"
+}
+
+# ---------------------------------------------------------------- 踢下线 / 黑名单
+nft_init() {
+	nft list table inet "$T" >/dev/null 2>&1 || nft add table inet "$T"
+	nft list set inet "$T" kick_ip >/dev/null 2>&1 || \
+		nft add set inet "$T" kick_ip '{ type ipv4_addr; flags timeout; }'
+	nft list set inet "$T" kick_mac >/dev/null 2>&1 || \
+		nft add set inet "$T" kick_mac '{ type ether_addr; flags timeout; }'
+	nft list set inet "$T" ban_ip >/dev/null 2>&1 || \
+		nft add set inet "$T" ban_ip '{ type ipv4_addr; }'
+	nft list set inet "$T" ban_mac >/dev/null 2>&1 || \
+		nft add set inet "$T" ban_mac '{ type ether_addr; }'
+	local c
+	for c in sl_in sl_fwd; do
+		if ! nft list chain inet "$T" "$c" >/dev/null 2>&1; then
+			if [ "$c" = sl_in ]; then
+				nft add chain inet "$T" "$c" '{ type filter hook input priority -150; policy accept; }'
+			else
+				nft add chain inet "$T" "$c" '{ type filter hook forward priority -150; policy accept; }'
+			fi
+			nft add rule inet "$T" "$c" ether saddr @kick_mac drop
+			nft add rule inet "$T" "$c" ip saddr @kick_ip drop
+			nft add rule inet "$T" "$c" ether saddr @ban_mac drop
+			nft add rule inet "$T" "$c" ip saddr @ban_ip drop
+		fi
+	done
+}
+
+flush_flows() {
+	[ -n "$1" ] || return 0
+	conntrack -D -s "$1" >/dev/null 2>&1
+	conntrack -D -d "$1" >/dev/null 2>&1
+}
+
+do_kick() {
+	local ip="$1" mac="$2" mins="${3:-30}" until sec
+	nft_init
+	[ -n "$ip" ] && nft add element inet "$T" kick_ip "{ $ip timeout ${mins}m }" 2>/dev/null
+	[ -n "$mac" ] && [ "$mac" != "?" ] && nft add element inet "$T" kick_mac "{ $mac timeout ${mins}m }" 2>/dev/null
+	flush_flows "$ip"
+	until=$(( $(date +%s) + mins * 60 ))
+	sec="k_$(echo "$ip" | tr . _)"
+	uci -q delete "$COF.$sec" 2>/dev/null
+	uci set "$COF.$sec=kick"; uci set "$COF.$sec.ip=$ip"
+	[ -n "$mac" ] && [ "$mac" != "?" ] && uci set "$COF.$sec.mac=$mac"
+	uci set "$COF.$sec.until=$until"; uci commit "$COF"
+	log "kick $ip $mac ${mins}m"
+}
+
+do_unkick() {
+	local ip="$1" mac="$2" sec
+	sec="k_$(echo "$ip" | tr . _)"
+	nft delete element inet "$T" kick_ip "{ $ip }" 2>/dev/null
+	[ -n "$mac" ] && [ "$mac" != "?" ] && nft delete element inet "$T" kick_mac "{ $mac }" 2>/dev/null
+	uci -q delete "$COF.$sec" 2>/dev/null; uci commit "$COF"
+	log "unkick $ip"
+}
+
+do_black() {
+	local ip="$1" mac="$2" sec
+	nft_init
+	[ -n "$ip" ] && nft add element inet "$T" ban_ip "{ $ip }" 2>/dev/null
+	[ -n "$mac" ] && [ "$mac" != "?" ] && nft add element inet "$T" ban_mac "{ $mac }" 2>/dev/null
+	flush_flows "$ip"
+	sec="b_$(echo "$ip" | tr . _)"
+	uci -q delete "$COF.$sec" 2>/dev/null
+	uci set "$COF.$sec=black"; uci set "$COF.$sec.ip=$ip"
+	[ -n "$mac" ] && [ "$mac" != "?" ] && uci set "$COF.$sec.mac=$mac"
+	uci commit "$COF"
+	log "blacklist $ip $mac"
+}
+
+do_unblack() {
+	local ip="$1" mac="$2" sec
+	sec="b_$(echo "$ip" | tr . _)"
+	nft delete element inet "$T" ban_ip "{ $ip }" 2>/dev/null
+	[ -n "$mac" ] && [ "$mac" != "?" ] && nft delete element inet "$T" ban_mac "{ $mac }" 2>/dev/null
+	uci -q delete "$COF.$sec" 2>/dev/null; uci commit "$COF"
+	log "unblack $ip"
+}
+
+restore_bans() {
+	local sec ip mac until now rem
+	nft_init
+	now=$(date +%s)
+	for sec in $(uci -q show "$COF" 2>/dev/null | sed -n "s/^$COF\.\([^.=]*\)=kick$/\1/p"); do
+		ip=$(uci -q get "$COF.$sec.ip"); mac=$(uci -q get "$COF.$sec.mac")
+		until=$(uci -q get "$COF.$sec.until"); until=${until:-0}
+		if [ "$until" -le "$now" ] 2>/dev/null; then
+			uci -q delete "$COF.$sec"; uci commit "$COF"; continue
+		fi
+		rem=$(( (until - now + 59) / 60 )); [ "$rem" -gt 0 ] || rem=1
+		[ -n "$ip" ] && nft add element inet "$T" kick_ip "{ $ip timeout ${rem}m }" 2>/dev/null
+		[ -n "$mac" ] && [ "$mac" != "?" ] && nft add element inet "$T" kick_mac "{ $mac timeout ${rem}m }" 2>/dev/null
+	done
+	for sec in $(uci -q show "$COF" 2>/dev/null | sed -n "s/^$COF\.\([^.=]*\)=black$/\1/p"); do
+		ip=$(uci -q get "$COF.$sec.ip"); mac=$(uci -q get "$COF.$sec.mac")
+		[ -n "$ip" ] && nft add element inet "$T" ban_ip "{ $ip }" 2>/dev/null
+		[ -n "$mac" ] && [ "$mac" != "?" ] && nft add element inet "$T" ban_mac "{ $mac }" 2>/dev/null
+	done
+}
+
+# ---------------------------------------------------------------- 输出
+json_hosts() {
+	local key mac ip name down up prio gd gu id rdl rup u bd bu online comma
+	comma=0
+	echo '['
+	while IFS='|' read -r key mac ip name down up prio gd gu; do
+		[ -n "$ip" ] || continue
+		id=$(ids_get "$key"); id=${id:-0}
+		rdl=$(awk -v k="$key" '$1==k{print $2; exit}' "$RUNDIR/rate_dl" 2>/dev/null); rdl=${rdl:-0}
+		rup=$(awk -v k="$key" '$1==k{print $2; exit}' "$RUNDIR/rate_up" 2>/dev/null); rup=${rup:-0}
+		u=$(usage_get "$key"); bd=${u%% *}; bu=${u##* }
+		online=false; is_online "$ip" && online=true
+		[ "$comma" -eq 1 ] && echo ','
+		comma=1
+		printf '{"key":"%s","mac":"%s","ip":"%s","name":"%s","down":"%s","up":"%s","prio":"%s","gd":"%s","gu":"%s","id":"%s","rate_down":%s,"rate_up":%s,"bytes_down":%s,"bytes_up":%s,"online":%s}' \
+			"$key" "$mac" "$ip" "$name" "${down:-0}" "${up:-0}" "${prio:-1}" "${gd:-0}" "${gu:-0}" "$id" "${rdl:-0}" "${rup:-0}" "${bd:-0}" "${bu:-0}" "$online"
+	done < "$RUNDIR/hosts.txt"
+	echo ']'
+}
+
+write_live() {
+	local ts tmp="$LIVE.tmp"
+	ts=$(date +%s)
+	{
+		printf '{"ts":%s,"total_down":"%s","total_up":"%s",' \
+			"$ts" "$(cfg settings.total_down)" "$(cfg settings.total_up)"
+		printf '"up_perip":true,"wan":"%s",' "$(wan_dev)"
+		if mwan3_active; then printf '"mwan3":true,'; else printf '"mwan3":false,'; fi
+		printf '"hosts":'
+		json_hosts
+		printf '}\n'
+	} > "$tmp"
+	mv -f "$tmp" "$LIVE"
+}
+
+do_sync() {
+	nft_init
+	local sig
+	build_host_list > "$SNAP"
+	# 签名包含 LAN 端口集合：桥成员变化时也要重建
+	sig="ports:$(lan_ports | sort | tr '\n' ',')
+$(cat "$SNAP")"
+	if [ "$sig" != "$(cat "$SIGF" 2>/dev/null)" ]; then
+		printf '%s' "$sig" > "$SIGF"
+		rebuild_hosts
+	else
+		cp -f "$SNAP" "$RUNDIR/hosts.txt"
+	fi
+	sync_stats
+	write_live
+}
+
+do_apply() {
+	nft_init
+	restore_bans
+	build_host_list > "$SNAP"
+	printf 'ports:%s\n%s' "$(lan_ports | sort | tr '\n' ',')" "$(cat "$SNAP")" > "$SIGF"
+	rebuild_hosts
+	sync_stats
+	write_live
+}
+
+case "$1" in
+	apply)   do_apply ;;
+	sync)    do_sync ;;
+	kick)    do_kick "$2" "$3" "$4" ;;
+	unkick)  do_unkick "$2" "$3" ;;
+	black)   do_black "$2" "$3" ;;
+	unblack) do_unblack "$2" "$3" ;;
+	set)
+		ip="$2"; shift 2
+		sec=""
+		for s in $(uci -q show "$COF" 2>/dev/null | sed -n "s/^$COF\.\([^.=]*\)=host$/\1/p"); do
+			[ "$(uci -q get "$COF.$s.ip")" = "$ip" ] && { sec="$s"; break; }
+		done
+		if [ -z "$sec" ]; then
+			sec="h_$(echo "$ip" | tr . _)"
+			uci set "$COF.$sec=host"
+			uci set "$COF.$sec.ip=$ip"
+		fi
+		for kv in "$@"; do
+			uci set "$COF.$sec.${kv%%=*}=${kv#*=}"
+		done
+		if [ -z "$(uci -q get "$COF.$sec.mac")" ]; then
+			m=$(awk -v i="$ip" '$1==i{print $4; exit}' /proc/net/arp 2>/dev/null)
+			if [ -n "$m" ] && [ "$m" != "00:00:00:00:00:00" ]; then
+				uci set "$COF.$sec.mac=$m"
+				# 把以 ip:<ip> 为键的历史累计迁移到 MAC 键
+				ok="ip:$ip"
+				old=$(awk -F'|' -v k="$ok" '$1==k{print $2"|"$3; exit}' "$USAGE" 2>/dev/null)
+				if [ -n "$old" ]; then
+					grep -vF "$ok|" "$USAGE" > "$USAGE.tmp2" 2>/dev/null
+					echo "$m|$old" >> "$USAGE.tmp2"
+					mv -f "$USAGE.tmp2" "$USAGE"
+				fi
+			fi
+		fi
+		uci commit "$COF"
+		rm -f "$SIGF"
+		do_sync
+		;;
+	live)   cat "$LIVE" 2>/dev/null || echo '{"hosts":[]}' ;;
+	sample) sample_dev "$2" ;;
+	lists)
+		printf '{"kicked":['
+		f=1
+		for s in $(uci -q show "$COF" 2>/dev/null | sed -n "s/^$COF\.\([^.=]*\)=kick$/\1/p"); do
+			[ $f -eq 1 ] || printf ','
+			f=0
+			printf '{"ip":"%s","mac":"%s","until":%s}' \
+				"$(uci -q get "$COF.$s.ip")" "$(uci -q get "$COF.$s.mac")" "$(uci -q get "$COF.$s.until")"
+		done
+		printf '],"blacked":['
+		f=1
+		for s in $(uci -q show "$COF" 2>/dev/null | sed -n "s/^$COF\.\([^.=]*\)=black$/\1/p"); do
+			[ $f -eq 1 ] || printf ','
+			f=0
+			printf '{"ip":"%s","mac":"%s"}' \
+				"$(uci -q get "$COF.$s.ip")" "$(uci -q get "$COF.$s.mac")"
+		done
+		printf ']}'
+		;;
+	*)
+		echo "usage: $0 {apply|sync|kick|unkick|black|unblack|set|live|lists}" >&2
+		exit 1
+		;;
+esac

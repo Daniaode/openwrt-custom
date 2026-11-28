@@ -1,0 +1,11 @@
+config settings 'settings'
+	option enabled '1'
+	option wan 'eth1'
+	option lan 'br-lan'
+	# 线路总带宽（Mbit），HTB 根类用；用于“保障带宽”的分配基准
+	option total_down '1000'
+	option total_up '1000'
+	# 为未配置的在线主机也建立独立类（用于统计与后续单机限速）
+	option auto_class '1'
+	# 采样/同步周期（秒）
+	option interval '3'

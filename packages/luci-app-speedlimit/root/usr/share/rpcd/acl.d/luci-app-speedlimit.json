@@ -1,0 +1,15 @@
+{
+	"luci-app-speedlimit": {
+		"description": "Grant access to speedlimit procedures",
+		"read": {
+			"ubus": {
+				"luci.speedlimit": [ "status" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"luci.speedlimit": [ "set_limit", "kick", "unkick", "black", "unblack", "apply" ]
+			}
+		}
+	}
+}

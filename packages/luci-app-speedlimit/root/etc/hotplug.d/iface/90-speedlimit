@@ -1,0 +1,8 @@
+#!/bin/sh
+# 接口状态变化时重建 tc 树（LAN 端口集合可能变化）
+[ "$ACTION" = "ifup" ] || exit 0
+case "$INTERFACE" in
+	lan|wan|wan6)
+		( /usr/sbin/speedlimit apply >/dev/null 2>&1 ) &
+		;;
+esac
