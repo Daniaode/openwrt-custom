@@ -10,6 +10,7 @@ LEDE / OpenWrt 自用定制集合：自研 LuCI 应用 + 上游组件补丁。�
 |---|---|
 | `packages/luci-app-speedlimit/` | 带宽限速（tc/HTB），与 Turbo ACC 的 flow offload、BBR 同时开启仍然生效 |
 | `packages/luci-app-online-update/` | LuCI 在线固件更新（校验 SHA256 后交给 sysupgrade） |
+| `packages/luci-app-bridge/` | 透明网桥管理（含 v20 的 zh-cn 翻译修复） |
 | `patches/mwan3/` | mwan3 补丁修复 |
 | `docs/` | 背景结论与踩坑记录 |
 
@@ -20,6 +21,7 @@ LEDE / OpenWrt 自用定制集合：自研 LuCI 应用 + 上游组件补丁。�
 ```sh
 cp -a packages/luci-app-speedlimit    /path/to/lede/package/
 cp -a packages/luci-app-online-update /path/to/lede/package/
+cp -a packages/luci-app-bridge        /path/to/lede/package/
 ```
 
 补丁按 `patches/<组件>/README.md` 的说明套用到对应 feed 包。
