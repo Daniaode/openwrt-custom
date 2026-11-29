@@ -154,11 +154,12 @@ build_host_list() {
 			gd=$(uci -q get "$COF.$sec.guarantee_down"); [ -n "$gd" ] || gd=$(uci -q get "$COF.$sec.gd")
 			gu=$(uci -q get "$COF.$sec.guarantee_up"); [ -n "$gu" ] || gu=$(uci -q get "$COF.$sec.gu")
 			valid_ip "$ip" || continue
+			[ -n "$mac" ] && [ "$mac" != "?" ] || mac=$(mac_of "$ip")
 			key=$(key_of "$mac" "$ip")
 			grep -qxF "$key" "$seen_file" 2>/dev/null && continue
 			grep -qxF "$ip" "$seen_ip" 2>/dev/null && continue
 			echo "$key" >> "$seen_file"; echo "$ip" >> "$seen_ip"
-			echo "$key|${mac:-?}|$ip|${name:-$ip}|${down:-0}|${up:-0}|${prio:-1}|${gd:-0}|${gu:-0}"
+			echo "$key|${mac:-?}|$ip|${name:-$(lease_name "$ip")}|${down:-0}|${up:-0}|${prio:-1}|${gd:-0}|${gu:-0}|$(v6_of "$mac")"
 			[ -n "$mac" ] && echo "$key|${mac}|$ip|${name:-$ip}|$now" >> "$know_tmp"
 		done
 
@@ -172,7 +173,7 @@ build_host_list() {
 			grep -qxF "$key" "$seen_file" 2>/dev/null && continue
 			grep -qxF "$ip" "$seen_ip" 2>/dev/null && continue
 			echo "$key" >> "$seen_file"; echo "$ip" >> "$seen_ip"
-			echo "$key|$mac|$ip|${name:-$ip}|0|0|1|0|0"
+			echo "$key|$mac|$ip|${name:-$(lease_name "$ip")}|0|0|1|0|0|$(v6_of "$mac")"
 			echo "$key|$mac|$ip|${name:-$ip}|$now" >> "$know_tmp"
 		done
 
@@ -191,6 +192,26 @@ build_host_list() {
 		[ -f "$KNOWN" ] && awk -F'|' -v now="$now" -v keep="$keep_sec" '$5+0+keep > now' "$KNOWN" >> "$know_tmp"
 		sort -t'|' -k1,1 -u "$know_tmp" 2>/dev/null | awk -F'|' '!seen[$1]++' > "$KNOWN"
 		rm -f "$know_tmp"
+}
+
+v6_of() { # $1=mac -> 该 MAC 的所有全球 IPv6（逗号分隔，忽略 fe80::）
+	local mac="$1" lan
+	lan=$(cfg settings.lan); lan=${lan:-br-lan}
+	[ -n "$mac" ] && [ "$mac" != "?" ] || return 0
+	ip -6 neigh show dev "$lan" 2>/dev/null | awk -v m="$mac" '
+		$1 ~ /:/ && $1 !~ /^fe80/ {
+			for (i = 2; i <= NF; i++)
+				if (tolower($i) == tolower(m)) { print $1; next }
+		}' | tr '\n' ',' | sed 's/,$//'
+}
+
+mac_of() { # $1=ip -> ARP 里的 MAC
+	awk -v i="$1" '$1==i && $4!="00:00:00:00:00:00" { print $4; exit }' /proc/net/arp 2>/dev/null
+}
+
+lease_name() { # $1=ip -> DHCP 租约里的主机名
+	[ -f /tmp/dhcp.leases ] || return 0
+	awk -v i="$1" '$3==i && $4!="*" { print $4; exit }' /tmp/dhcp.leases 2>/dev/null
 }
 
 discover_hosts() {
@@ -220,7 +241,7 @@ rebuild_hosts() {
 
 	id=100
 	cp -f "$SNAP" "$RUNDIR/hosts.txt" 2>/dev/null
-	while IFS='|' read -r key mac ip name down up prio gd gu; do
+	while IFS='|' read -r key mac ip name down up prio gd gu ip6; do
 		[ -n "$ip" ] || continue
 		local rd rdk ruk rate_dn ceil_dn rate_up ceil_up prio_n
 		# 统一换算成整数 kbit 再比较（uci 里可能存成 8.000 这种小数）
@@ -264,6 +285,16 @@ rebuild_hosts() {
 			# 上行打标：LAN 口 ingress 按源 IP 设 skb->mark = id
 			$TC filter add dev "$dev" parent ffff: protocol ip prio 2 \
 				u32 match ip src "$ip/32" action skbedit mark "$id" 2>/dev/null
+			# IPv6：下行按目的地址、上行按源地址（同一主机可能有多个全球地址）
+			if [ -n "$ip6" ]; then
+				local a6
+				for a6 in $(echo "$ip6" | tr ',' ' '); do
+					$TC filter add dev "$dev" parent "$DL_H:" protocol ipv6 prio 3 \
+						u32 match ip6 dst "$a6/128" flowid "$DL_H:$id" 2>/dev/null
+					$TC filter add dev "$dev" parent ffff: protocol ipv6 prio 3 \
+						u32 match ip6 src "$a6/128" action skbedit mark "$id" 2>/dev/null
+				done
+			fi
 		done
 
 		# 上行：WAN egress，按 mark 分类
@@ -439,7 +470,7 @@ json_hosts() {
 	local key mac ip name down up prio gd gu id rdl rup u bd bu online comma
 	comma=0
 	echo '['
-	while IFS='|' read -r key mac ip name down up prio gd gu; do
+	while IFS='|' read -r key mac ip name down up prio gd gu ip6; do
 		[ -n "$ip" ] || continue
 		id=$(ids_get "$key"); id=${id:-0}
 		rdl=$(awk -v k="$key" '$1==k{print $2; exit}' "$RUNDIR/rate_dl" 2>/dev/null); rdl=${rdl:-0}
@@ -448,8 +479,8 @@ json_hosts() {
 		online=false; is_online "$ip" && online=true
 		[ "$comma" -eq 1 ] && echo ','
 		comma=1
-		printf '{"key":"%s","mac":"%s","ip":"%s","name":"%s","down":"%s","up":"%s","prio":"%s","gd":"%s","gu":"%s","id":"%s","rate_down":%s,"rate_up":%s,"bytes_down":%s,"bytes_up":%s,"online":%s}' \
-			"$key" "$mac" "$ip" "$name" "${down:-0}" "${up:-0}" "${prio:-1}" "${gd:-0}" "${gu:-0}" "$id" "${rdl:-0}" "${rup:-0}" "${bd:-0}" "${bu:-0}" "$online"
+		printf '{"key":"%s","mac":"%s","ip":"%s","ip6":"%s","name":"%s","down":"%s","up":"%s","prio":"%s","gd":"%s","gu":"%s","id":"%s","rate_down":%s,"rate_up":%s,"bytes_down":%s,"bytes_up":%s,"online":%s}' \
+			"$key" "$mac" "$ip" "$ip6" "$name" "${down:-0}" "${up:-0}" "${prio:-1}" "${gd:-0}" "${gu:-0}" "$id" "${rdl:-0}" "${rup:-0}" "${bd:-0}" "${bu:-0}" "$online"
 	done < "$RUNDIR/hosts.txt"
 	echo ']'
 }
@@ -534,6 +565,40 @@ case "$1" in
 		uci commit "$COF"
 		rm -f "$SIGF"
 		do_sync
+		;;
+	setname)
+		# setname <ip> <name>
+		ip="$2"; nm="$3"
+		valid_ip "$ip" || { echo '{"ok":0,"error":"bad ip"}'; exit 0; }
+		sec=""
+		for s in $(uci -q show "$COF" 2>/dev/null | sed -n "s/^$COF\.\([^.=]*\)=host$/\1/p"); do
+			[ "$(uci -q get "$COF.$s.ip")" = "$ip" ] && { sec="$s"; break; }
+		done
+		if [ -z "$sec" ]; then
+			sec="h_$(echo "$ip" | tr . _)"
+			uci set "$COF.$sec=host"; uci set "$COF.$sec.ip=$ip"
+		fi
+		uci set "$COF.$sec.name=$nm"
+		uci commit "$COF"
+		mac=$(uci -q get "$COF.$sec.mac"); [ -n "$mac" ] || mac=$(awk -v i="$ip" '$1==i{print $4; exit}' /proc/net/arp 2>/dev/null)
+		if [ -n "$mac" ] && [ "$mac" != "00:00:00:00:00:00" ] && [ "$mac" != "?" ]; then
+			dsec=""
+			for s in $(uci -q show dhcp 2>/dev/null | sed -n "s/^dhcp\.\([^.=]*\)=host$/\1/p"); do
+				[ "$(uci -q get "dhcp.$s.mac")" = "$mac" ] && { dsec="$s"; break; }
+			done
+			if [ -z "$dsec" ]; then
+				dsec="sp_$(echo "$mac" | tr ':' '_')"
+				uci set "dhcp.$dsec=host"
+				uci set "dhcp.$dsec.mac=$mac"
+				uci set "dhcp.$dsec.ip=$ip"
+			fi
+			uci set "dhcp.$dsec.name=$nm"
+			uci commit dhcp
+			/etc/init.d/dnsmasq reload >/dev/null 2>&1
+		fi
+		rm -f "$SIGF"
+		do_sync
+		echo '{"ok":1}'
 		;;
 	live)   cat "$LIVE" 2>/dev/null || echo '{"hosts":[]}' ;;
 	sample) sample_dev "$2" ;;

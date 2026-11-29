@@ -15,6 +15,12 @@ var callSetLimit = rpc.declare({
 	params: [ 'ip', 'mac', 'name', 'down', 'unit_dn', 'up', 'unit_up', 'prio' ]
 });
 
+var callSetName = rpc.declare({
+	object: 'luci.speedlimit',
+	method: 'set_name',
+	params: [ 'ip', 'name' ]
+});
+
 var callKick = rpc.declare({
 	object: 'luci.speedlimit',
 	method: 'kick',
@@ -180,8 +186,17 @@ return view.extend({
 			return E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'td' }, [ h.online ? badge('在线', '#2e7d32') : badge('离线', '#9e9e9e') ]),
 				E('td', { 'class': 'td', style: 'white-space:nowrap' }, [
-					E('div', { style: 'font-weight:600' }, [ h.name || h.ip ]),
+					E('div', { style: 'font-weight:600' }, [
+						h.name || h.ip, ' ',
+						E('button', {
+							'class': 'btn cbi-button cbi-button-action',
+							style: 'padding:0 6px;font-size:11px;line-height:16px',
+							title: '修改主机名',
+							click: function() { return self.askRename(h); }
+						}, [ '改名' ])
+					]),
 					E('div', {}, [ h.ip ]),
+					(h.ip6 ? E('div', { style: 'color:#666;font-size:11px' }, [ h.ip6 ]) : ''),
 					E('div', { style: 'color:#888;font-size:11px' }, [ h.mac || '未知' ])
 				]),
 				E('td', { 'class': 'td' }, [ fmtBps(h.rate_down) ]),
@@ -234,6 +249,29 @@ return view.extend({
 			E('div', { style: 'overflow-x:auto' }, [
 				E('table', { 'class': 'table', style: 'min-width:900px;font-size:12px' },
 					[ E('thead', {}, [ head ]), E('tbody', {}, rows) ])
+			])
+		]);
+	},
+
+	askRename: function(h) {
+		var self = this;
+		var nm = E('input', { type: 'text', value: h.name || '', style: 'width:220px', placeholder: h.ip });
+		return ui.showModal('修改主机名 ' + h.ip, [
+			E('p', {}, [ '名称会同时写入 DHCP 静态租约，方便在设备列表和 DNS 中识别。' ]),
+			E('p', {}, [ nm ]),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'class': 'btn', click: ui.hideModal }, [ '取消' ]), ' ',
+				E('button', {
+					'class': 'btn cbi-button cbi-button-apply',
+					click: function() {
+						var v = (nm.value || '').trim();
+						ui.hideModal();
+						return callSetName(h.ip, v).then(function() {
+							ui.addNotification(null, E('p', {}, [ '已更新 ' + h.ip + ' 的名称' ]), 'info');
+							return self.refresh();
+						});
+					}
+				}, [ '确定' ])
 			])
 		]);
 	},

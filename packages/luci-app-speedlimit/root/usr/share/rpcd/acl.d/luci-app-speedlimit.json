@@ -8,7 +8,7 @@
 		},
 		"write": {
 			"ubus": {
-				"luci.speedlimit": [ "set_limit", "kick", "unkick", "black", "unblack", "apply" ]
+				"luci.speedlimit": [ "set_limit", "set_name", "kick", "unkick", "black", "unblack", "apply" ]
 			}
 		}
 	}

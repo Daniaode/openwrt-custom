@@ -1,25 +1,26 @@
 #!/bin/sh
-# First-boot defaults for the online updater: stamp the baked version and
-# enable the timer. Idempotent.
+# 首次启动把「本镜像内建的版本标签」写入版本记录文件。
+# 旧逻辑只在文件缺失时才写，导致升级后仍保留上一版标签 → 在线更新反复提示同一版本。
+# 新逻辑：镜像标签优先（它代表当前正在运行的系统），文件里的旧值一律覆盖。
 
 VER_FILE=/etc/online-update-current
 
 [ -n "$IPKG_INSTROOT" ] && exit 0
 
-# Record the version this image was built as, unless already present.
-if [ ! -s "$VER_FILE" ]; then
-	tag=""
-	[ -f /etc/openwrt_release_baked ] && . /etc/openwrt_release_baked 2>/dev/null
-	[ -n "$DISTRIB_RELEASE_TAG" ] && tag="$DISTRIB_RELEASE_TAG"
-	[ -z "$tag" ] && tag="$(sed -n "s/^DISTRIB_RELEASE_TAG='\(.*\)'/\1/p" /etc/openwrt_release 2>/dev/null | head -n1)"
-	[ -z "$tag" ] && tag="unknown"
-	echo "$tag" > "$VER_FILE"
+tag=""
+[ -f /etc/openwrt_release_baked ] && . /etc/openwrt_release_baked 2>/dev/null
+[ -z "$DISTRIB_RELEASE_TAG" ] && \
+	tag="$(sed -n "s/^DISTRIB_RELEASE_TAG='\(.*\)'/\1/p" /etc/openwrt_release 2>/dev/null | head -n1)"
+[ -z "$tag" ] && [ -n "$DISTRIB_RELEASE_TAG" ] && tag="$DISTRIB_RELEASE_TAG"
+
+if [ -n "$tag" ] && [ "$tag" != "unknown" ]; then
+	printf '%s\n' "$tag" > "$VER_FILE"
+elif [ ! -s "$VER_FILE" ]; then
+	echo "unknown" > "$VER_FILE"
 fi
 
-# Default channel is ghfast. Measured on both the build host (172.16.99.13)
-# and a virtualised gateway (172.16.99.110), ghfast.top was the only option
-# that worked well in BOTH: direct download timed out entirely on the gateway
-# (curl exit 28), and hk.gh-proxy.com collapsed to ~0.09 MB/s there.
+# 默认通道是 ghfast。实测在构建机（172.16.99.13）与虚拟网关（172.16.99.110）上，
+# 只有 ghfast.top 两边都能用：直连在网关侧完全超时，hk.gh-proxy.com 掉到 ~0.09 MB/s。
 uci -q get online-update.main >/dev/null 2>&1 || {
 	uci -q batch <<-EOT
 		set online-update.main=online-update
@@ -32,9 +33,7 @@ uci -q get online-update.main >/dev/null 2>&1 || {
 	EOT
 }
 
-# Backfill the proxy keys on systems that already have the section: an image
-# upgraded from an older release keeps its existing /etc/config/online-update,
-# so the block above never runs and the UI would read empty values.
+# 老版本升级上来的系统会保留原有配置，补上缺失的代理键
 uci -q get online-update.main.proxy_preset >/dev/null 2>&1 || \
 	uci -q set online-update.main.proxy_preset='ghfast'
 uci -q get online-update.main.github_proxy >/dev/null 2>&1 || \

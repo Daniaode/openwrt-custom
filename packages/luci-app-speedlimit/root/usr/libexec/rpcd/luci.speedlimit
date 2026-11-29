@@ -79,6 +79,15 @@ call_unblack() {
 	echo '{"ok":1}'
 }
 
+call_set_name() {
+	local ip name
+	json_get_var ip ip
+	json_get_var name name
+	[ -n "$ip" ] || { echo '{"ok":0,"error":"no ip"}'; return; }
+	$CORE setname "$ip" "$name" >/dev/null 2>&1
+	echo '{"ok":1}'
+}
+
 call_apply() {
 	$CORE apply >/dev/null 2>&1
 	echo '{"ok":1}'
@@ -90,6 +99,7 @@ case "$1" in
 {
 	"status": {},
 	"set_limit": { "ip": "str", "mac": "str", "name": "str", "down": "str", "unit_dn": "str", "up": "str", "unit_up": "str", "prio": "str" },
+	"set_name": { "ip": "str", "name": "str" },
 	"kick": { "ip": "str", "mac": "str", "minutes": "str" },
 	"unkick": { "ip": "str", "mac": "str" },
 	"black": { "ip": "str", "mac": "str" },
@@ -104,6 +114,7 @@ EOF
 		case "$method" in
 			status)    call_status ;;
 			set_limit) call_set_limit ;;
+			set_name)  call_set_name ;;
 			kick)      call_kick ;;
 			unkick)    call_unkick ;;
 			black)     call_black ;;
