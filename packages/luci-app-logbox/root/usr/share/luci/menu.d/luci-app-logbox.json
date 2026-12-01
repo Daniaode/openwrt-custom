@@ -1,0 +1,13 @@
+{
+	"admin/status/logbox": {
+		"title": "Log Black Box",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "logbox"
+		},
+		"depends": {
+			"acl": [ "luci-app-logbox" ]
+		}
+	}
+}

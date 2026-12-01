@@ -1,6 +1,6 @@
 # openwrt-custom
 
-LEDE / OpenWrt 自用定制集合：自研 LuCI 应用 + 上游组件补丁。目标是「直接拉下来就能用」，便于换机器或重建构建环境后快速恢复。
+LEDE / OpenWrt 自用定制集合：自研 LuCI 应用 + 上游组件覆盖。目标是「直接拉下来就能用」，便于换机器或重建构建环境后快速恢复。
 
 构建基座：`coolsnowwolf/lede`，目标 `x86/64`，验证环境 ESXi 7.0 虚拟机。
 
@@ -8,40 +8,88 @@ LEDE / OpenWrt 自用定制集合：自研 LuCI 应用 + 上游组件补丁。�
 
 | 路径 | 说明 |
 |---|---|
-| `packages/luci-app-speedlimit/` | 带宽限速（tc/HTB），与 Turbo ACC 的 flow offload、BBR 同时开启仍然生效 |
+| `packages/linkmon/` | WAN 链路自愈守护（IPv4/IPv6 探测，分级恢复：ifup → network reload → reboot） |
+| `packages/luci-app-linkmon/` | 上述守护的 LuCI 界面，自动识别 WAN 口 |
+| `packages/logbox/` | 日志黑盒（落盘 + 容量上限 + 轮转 + 异常重启检测） |
+| `packages/luci-app-logbox/` | 日志黑盒的 LuCI 界面 |
+| `packages/luci-app-speedlimit/` | 带宽限速（tc/HTB），与 Turbo ACC flow offload 同时开启仍生效 |
 | `packages/luci-app-online-update/` | LuCI 在线固件更新（校验 SHA256 后交给 sysupgrade） |
-| `packages/luci-app-bridge/` | 透明网桥管理（含 v20 的 zh-cn 翻译修复） |
-| `patches/mwan3/` | mwan3 补丁修复 |
+| `packages/luci-app-bridge/` | 透明网桥管理 |
+| `overrides/` | 对 feeds 内已有包的整文件覆盖 |
 | `docs/` | 背景结论与踩坑记录 |
 
 ## 用法
 
-把包目录拷进 LEDE 源码树的 `package/`：
+### 新增包（`packages/`）
+
+直接拷进 LEDE 源码树的 `package/custom/`：
 
 ```sh
-cp -a packages/luci-app-speedlimit    /path/to/lede/package/
-cp -a packages/luci-app-online-update /path/to/lede/package/
-cp -a packages/luci-app-bridge        /path/to/lede/package/
+cp -a packages/linkmon            /path/to/lede/package/custom/
+cp -a packages/luci-app-linkmon   /path/to/lede/package/custom/
+cp -a packages/logbox             /path/to/lede/package/custom/
+cp -a packages/luci-app-logbox    /path/to/lede/package/custom/
 ```
 
-补丁按 `patches/<组件>/README.md` 的说明套用到对应 feed 包。
-
-编译（以 speedlimit 为例）：
+### 覆盖包（`overrides/`）
 
 ```sh
-make menuconfig     # LuCI -> Applications -> luci-app-speedlimit
-make package/luci-app-speedlimit/compile V=s
+./overrides/apply.sh /path/to/lede
 ```
+
+**为什么不放在 `package/custom/<同名>/`？**
+
+这棵树的 `include/scan.mk` 只把 override 记录成配置字符串（`CONFIG_OVERRIDE_PKGS`），并不改变实际构建路径。放在 `package/custom/` 下的同名包**永远不会被编译**，而且没有任何报错——`make package/custom/xxx/compile` 直接提示 "No rule to make target"。所以凡是替换 feeds 已有包的，必须直接覆盖 feeds 内的文件。
+
+**为什么用整文件覆盖而不是 patch？**
+
+上游 feed 挪动一行，patch 就失效，而失败信息淹没在长编译日志里很容易漏掉。整文件覆盖要么精确落地，要么明显缺失。`./scripts/feeds update -a` 之后需要重新执行 `apply.sh`。
 
 ## 关键背景
 
-详细分析见 `docs/flow-offload-vs-qos.md`，这里是结论：
+### linkmon
 
-1. **软件 flow offload 会跳过 netfilter**。开启后 `nft limit/quota`、`iptables MARK + tc filter fw`
-   的限速全部失效（实测：5 Mbit 规则仍跑 512 Mbps）。
-2. **tc qdisc 不受 flow offload 影响**，所以限速必须做在 tc 层。
-3. **桥内转发不经过 `br-lan` 自身的 root qdisc**，下行必须绑到桥成员端口（`eth0`/`lanX`）。
-4. **上行在 NAT 之后源 IP 已改写**，无法在 WAN 出口按源 IP 分类；
-   在 LAN 口 ingress 用 `tc action skbedit mark` 打标、WAN 出口用 `tc filter fw` 分类可用，
-   且该 mark 由 tc 设置（不是 netfilter），offload 不会绕过。
-5. `ifb` 重定向在本仓库的验证内核（6.18.58 / ESXi vmxnet3）下不能正常重注入转发，已放弃该路线。
+上游 `watchcat` 的问题：
+
+1. 只有一个共享的探测目标列表，IPv4/IPv6 混在一起，v4-only 的解析器会让每次 v6 探测都失败。
+2. 任意一个目标无响应就判定断网，单个 DNS 限流 ICMP 就触发误判。
+3. 恢复动作只有 `network restart` 或 `reboot`，没有中间档。
+4. 接口靠手选设备名，PPPoE/DHCP 场景下设备名不固定。
+
+`linkmon` 的做法：
+
+- WAN 口运行时用 `ubus` 发现（优先有默认路由的接口），也可手动覆盖。
+- 多目标"任一响应即算通"，并额外探测网关用于故障分类。
+- 分级恢复：`period` 触发 `ifup`，`2×period` 触发 `network reload`，`4×period` 才可能重启，且重启默认关闭。
+- IPv4 默认开、IPv6 默认关；双栈时"任一协议通即算通"，避免 v6 抖动误伤 v4。
+
+### logbox
+
+`/var` 是 `/tmp` 的软链（tmpfs），重启即清零；`logd` 只有 128 KB 环形缓冲。`option log_file` 虽能落盘但没有容量上限和轮转，在 1.7G 的 overlay 上会被刷爆。
+
+`logbox` 的做法：
+
+- `logread -f -F` 写盘，`max_size`（默认 2 MB）× `keep`（默认 3 代）封顶。
+- 轮转用**截断**而非改名：`logread` 持有 fd，改名会让它继续写已 unlink 的 inode，实时文件停止增长。
+- 轮转前只保留文件尾部 `max_size` 字节：两次检查之间可能有突发写入，整文件复制会让"64 KB"的文件变成 244 KB（实测）。
+- 开机写 `dirty` 标记，正常停止写 `clean`。下次启动若读到 `dirty`，说明上次没干净关机，先把上一轮日志另存为 `crash-<时间>.log` 再覆盖。
+
+### overrides
+
+| 包 | 改动 |
+|---|---|
+| `mwan3` | `rtmon_ipv6` 的启动条件从 `command -v ip6tables`（只要有 IPv6 支持就为真）改成 `mwan3_has_v6_iface`（确有启用的 IPv6 接口）。原逻辑在纯 IPv4 网络下会让 `mwan3rtmon ipv6` 启动即退出，procd 无限重启，每次开机六条 `ipv6 not enabled on system`。 |
+| `open-vm-tools` | 上游 `tools.conf` 把四个组件全开到 `debug` 并写 `/var/log/vmware-*.log`，在 tmpfs 上每天约 53 MB、10 个 5 MB 轮转文件。改为 `handler=syslog` + `level=warning`：日志进入 logd 环形缓冲，进而落到 logbox，重启后仍可查，实测 60 秒零增长。 |
+
+## 编译
+
+```sh
+make menuconfig     # 选中对应包
+make package/custom/linkmon/compile V=s
+```
+
+LuCI 包的 Makefile 末尾必须有这行注释，否则 `include/scan.mk` 不会把它收进索引：
+
+```make
+# call BuildPackage - OpenWrt buildroot signature
+```

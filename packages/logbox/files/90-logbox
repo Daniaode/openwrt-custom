@@ -1,0 +1,20 @@
+#!/bin/sh
+# Enable the log black box on first boot and make sure its directory exists on
+# persistent storage. Also disable the stock syslog-to-file option, which has no
+# size cap and would fight the black box for the same job.
+
+[ -n "$IPKG_INSTROOT" ] && exit 0
+
+mkdir -p /overlay/logbox
+
+# The stock `log_file` option spawns an unbounded logread; the black box
+# replaces it.
+[ -n "$(uci -q get system.@system[0].log_file)" ] && {
+	uci -q delete system.@system[0].log_file
+	uci -q commit system
+}
+
+/etc/init.d/logbox enable >/dev/null 2>&1
+/etc/init.d/logbox restart >/dev/null 2>&1
+
+exit 0

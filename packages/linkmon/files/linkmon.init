@@ -1,0 +1,59 @@
+#!/bin/sh /etc/rc.common
+
+USE_PROCD=1
+START=97
+STOP=01
+
+# Config is a single anonymous section. A list of sections was inherited from
+# upstream linkmon but every section spawned its own probe loop, and the
+# second one fought the first over which stage had already run.
+
+start_service() {
+	local enabled period forcedelay pingperiod family
+	local ipv4_enable ipv6_enable hosts4 hosts6
+
+	config_load linkmon
+
+	config_get_bool enabled      'main' enabled      1
+	config_get       period      'main' period       60
+	config_get       pingperiod  'main' pingperiod   20
+	config_get       forcedelay  'main' forcedelay   60
+	config_get_bool ipv4_enable  'main' ipv4_enable  1
+	config_get_bool ipv6_enable  'main' ipv6_enable  0
+	config_get       hosts4      'main' ipv4_hosts   '223.5.5.5 119.29.29.29 www.aliyun.com www.qq.com'
+	config_get       hosts6      'main' ipv6_hosts   '2400:3200::1 2402:4e00:: www.aliyun.com'
+
+	[ "$enabled" -eq 1 ] || return 0
+
+	# Never run an IPv6 probe on a system with no IPv6 stack enabled: every
+	# ping would fail instantly and the supervisor would "heal" a healthy WAN.
+	if [ "$ipv6_enable" -eq 1 ] && [ ! -e /proc/net/if_inet6 ]; then
+		logger -p daemon.warn -t linkmon "ipv6_enable=1 but the kernel has no IPv6; ignoring"
+		ipv6_enable=0
+	fi
+
+	if [ "$ipv4_enable" -eq 0 ] && [ "$ipv6_enable" -eq 0 ]; then
+		logger -p daemon.warn -t linkmon "both families disabled; supervisor not started"
+		return 0
+	fi
+
+	# Both families on means "either one answering counts", so hand the probe
+	# both host lists and let linkmon.sh decide per family.
+	family="ipv4"
+	[ "$ipv4_enable" -eq 0 ] && family="ipv6"
+
+	[ "$ipv4_enable" -eq 0 ] && hosts4=""
+	[ "$ipv6_enable" -eq 0 ] && hosts6=""
+
+	procd_open_instance main
+	procd_set_param command /usr/bin/linkmon.sh \
+		probe "$period" "$forcedelay" "$hosts4" "$hosts6" "$pingperiod" "$family"
+	procd_set_param respawn 3600 5 0
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+service_triggers() {
+	procd_add_reload_trigger linkmon
+}

@@ -1,0 +1,50 @@
+#!/bin/sh
+# Apply the source overrides to a LEDE tree.
+#
+#   ./apply.sh [/root/lede]
+#
+# Each override is a whole-file replacement of a file that lives in feeds/.
+# Whole-file replacement is used instead of patches on purpose: a patch fails
+# to apply as soon as the upstream feed moves a single line, and the failure is
+# easy to miss in a long build log. Copying the file either lands exactly the
+# intended content or is obviously absent.
+#
+# Re-run after `./scripts/feeds update -a`.
+#
+# Why not package/custom/<same-name>/?
+#   In this tree include/scan.mk records an override only as a config string
+#   (CONFIG_OVERRIDE_PKGS). It does not redirect the build path, so a
+#   same-named package under package/custom/ is never compiled. Anything that
+#   must replace a feed package therefore has to be copied into the feed
+#   itself. Packages that are new (no feed counterpart) live in
+#   package/custom/ as normal.
+set -eu
+
+TOPDIR="${1:-/root/lede}"
+SRC="$(cd "$(dirname "$0")" && pwd)"
+
+[ -d "$TOPDIR/feeds" ] || { echo "not a LEDE tree: $TOPDIR" >&2; exit 1; }
+
+copy() {
+	src="$1"
+	dst="$2"
+	if [ ! -f "$src" ]; then
+		echo "missing source: $src" >&2
+		return 1
+	fi
+	mkdir -p "$(dirname "$dst")"
+	cp -f "$src" "$dst"
+	echo "installed $(basename "$dst")"
+}
+
+# mwan3: gate the IPv6 route monitor on "an IPv6 mwan3 interface is enabled"
+# instead of "ip6tables exists".
+copy "$SRC/mwan3/etc/init.d/mwan3" \
+     "$TOPDIR/feeds/packages/net/mwan3/files/etc/init.d/mwan3"
+
+# open-vm-tools: send logs to syslog at warning level instead of writing
+# 5 MB debug files into tmpfs.
+copy "$SRC/open-vm-tools/etc/vmware-tools/tools.conf" \
+     "$TOPDIR/feeds/packages/utils/open-vm-tools/files/tools.conf"
+
+echo "overrides applied"

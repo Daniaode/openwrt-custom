@@ -1,0 +1,18 @@
+{
+	"luci-app-logbox": {
+		"description": "Grant access to the log black box frontend",
+		"read": {
+			"file": {
+				"/usr/bin/logbox.sh": [ "exec" ]
+			},
+			"uci": [ "logbox" ]
+		},
+		"write": {
+			"uci": [ "logbox" ],
+			"file": {
+				"/usr/bin/logbox.sh": [ "exec" ],
+				"/etc/init.d/logbox": [ "exec" ]
+			}
+		}
+	}
+}
