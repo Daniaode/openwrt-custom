@@ -93,6 +93,11 @@ prune_crash() {
 rotate() {
 	local i
 
+	# A leftover messages.old is busybox logread's own rotation from before the
+	# reader limit was raised; it is not one of the generations managed here and
+	# would never be pruned.
+	rm -f "$LIVE.old"
+
 	# messages.(KEEP-1) is the oldest kept generation; drop it.
 	rm -f "$LIVE.$KEEP"
 
@@ -124,18 +129,30 @@ size_kb() {
 
 # ---------------------------------------------------------------- supervisor -
 
-run() {
+	run() {
 	load_cfg
 	mkdir -p "$STATE_DIR" "$DIR"
 
 	mark_boot
 
-	# Start the persister. -S sizes the ring buffer the reader keeps in memory;
-	# the on-disk cap is enforced by the rotation loop below.
+	# Clear a messages.old left by an earlier version that let busybox logread
+	# rotate the file itself.
+	rm -f "$LIVE.old"
+
+	# Start the persister.
+	#
+	# `-S` is deliberately set far above the on-disk cap. busybox `logread -F`
+	# has its own rotation: once the file exceeds -S it renames it to
+	# <file>.old and starts fresh. That produced a second, unbounded generation
+	# (messages.old) alongside the numbered ones this script manages, so the
+	# configured cap did not actually bound disk usage. Giving logread a limit
+	# it will not reach leaves rotation entirely to the loop below.
 	local pidfile="$STATE_DIR/logread.pid"
+	local reader_limit=$(( (MAX_KB * 1024) * 16 ))
+	[ "$reader_limit" -lt 16777216 ] && reader_limit=16777216
 	rm -f "$pidfile"
 
-	logread -f -F "$LIVE" -S "$(( MAX_KB * 1024 ))" -p "$pidfile" >/dev/null 2>&1 &
+	logread -f -F "$LIVE" -S "$reader_limit" -p "$pidfile" >/dev/null 2>&1 &
 	local reader=$!
 
 	# If we die, take the reader with us so two readers never fight over the
@@ -156,7 +173,7 @@ run() {
 		# Restart the reader if it died (logd restart, OOM kill).
 		if ! kill -0 "$reader" 2>/dev/null; then
 			log "reader exited, restarting"
-			logread -f -F "$LIVE" -S "$(( MAX_KB * 1024 ))" -p "$pidfile" >/dev/null 2>&1 &
+			logread -f -F "$LIVE" -S "$reader_limit" -p "$pidfile" >/dev/null 2>&1 &
 			reader=$!
 		fi
 
