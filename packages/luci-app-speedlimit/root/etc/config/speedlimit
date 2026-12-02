@@ -2,10 +2,41 @@ config settings 'settings'
 	option enabled '1'
 	option wan 'eth1'
 	option lan 'br-lan'
-	# 线路总带宽（Mbit），HTB 根类用；用于“保障带宽”的分配基准
-	option total_down '1000'
-	option total_up '1000'
+
+	# 实际线路带宽（Mbit），按运营商给的值填。
+	# 后台会按此值 ×1.2 配置 HTB 根类：留 20% 余量，
+	# 否则 HTB 自身成为瓶颈，满速时队列堆积、延迟升高、吞吐反而下降。
+	option downline '1000'
+	option upline '1000'
+
+	# 兼容旧配置：老版本只有 total_down/total_up，升级后若没填 downline/upline
+	# 则回落到这两个值，不改变原有行为。
+	# option total_down '1000'
+	# option total_up '1000'
+
 	# 为未配置的在线主机也建立独立类（用于统计与后续单机限速）
 	option auto_class '1'
+
 	# 采样/同步周期（秒）
 	option interval '3'
+
+# 按时间限速：到点自动把线路带宽压到指定值，过点恢复。
+# 多条规则时按配置顺序匹配，第一条命中的生效。
+#
+# 字段说明：
+#   days      星期，mon/tue/wed/thu/fri/sat/sun 的空格分隔列表，或 all
+#   start_hour/end_hour   小时区间（0-24）。start > end 表示跨夜，
+#                         例如 22 到 6 表示晚上 10 点到次日早上 6 点
+#   day_from/day_to       每月几号到几号，默认 1 到 31（不限）
+#   line_down/line_up     该时段内的线路带宽（Mbit），同样 ×1.2 后生效
+#
+# 下面这条默认关闭，作为示例保留：
+# config schedule 'night'
+# 	option enabled '0'
+# 	option days 'all'
+# 	option start_hour '0'
+# 	option end_hour '7'
+# 	option day_from '1'
+# 	option day_to '31'
+# 	option line_down '200'
+# 	option line_up '50'

@@ -1,0 +1,28 @@
+#!/bin/sh
+# preinit hook: provision the data partition and mount it at /data.
+#
+# Provisioning here (rather than in an init script) means a disk with free tail
+# space is usable from the very first boot. Mounting here too keeps the ordering
+# simple: /data exists before anything in userspace looks for it.
+#
+# This hook deliberately does NOT touch /overlay. fstools' mount_root picks the
+# overlay by looking up the volume named "rootfs_data", which on this target is
+# only produced by the rootdisk driver from the squashfs-embedded image.
+# Substituting another partition would need a fstools patch or a GPT conversion
+# that overwrites the GRUB core image -- both can make an upgraded device
+# unbootable, which is not acceptable.
+#
+# Every failure falls through silently: a device with no free space simply has
+# no /data, exactly as before this package existed.
+
+[ -n "$IPKG_INSTROOT" ] && return 0
+
+enabled=$(uci -q get overlay.settings.enabled)
+[ "$enabled" = "0" ] && return 0
+
+[ -x /usr/sbin/overlay-expand ] || return 0
+
+/usr/sbin/overlay-expand provision >/dev/null 2>&1
+/usr/sbin/overlay-expand mount >/dev/null 2>&1
+
+return 0

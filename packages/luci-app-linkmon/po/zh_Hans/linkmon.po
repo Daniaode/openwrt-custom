@@ -1,0 +1,98 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: luci-app-linkmon\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: zh_Hans\n"
+"PO-Revision-Date: 2026-12-02 01:30+0800\n"
+"Last-Translator: Daniaode\n"
+"Language-Team: zh_Hans\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "Link Supervisor"
+msgstr "链路守护"
+
+msgid "Probes upstream reachability and recovers a broken WAN in stages. Recovery escalates: <em>bring the interface up</em> &rarr; <em>reload the network</em> &rarr; <em>reboot</em>. Each stage has its own grace period, so a short outage can never reach the reboot stage."
+msgstr "探测上游可达性，并在 WAN 故障时分级自愈。恢复依次升级：<em>拉起接口</em> &rarr; <em>重载网络</em> &rarr; <em>重启</em>。每一级都有各自的宽限时间，短暂断网不会走到重启这一步。"
+
+msgid "Supervisor"
+msgstr "守护设置"
+
+msgid "Enable"
+msgstr "启用"
+
+msgid "Master switch. When off, nothing is probed and nothing is restarted."
+msgstr "总开关。关闭后不探测、不重启任何东西。"
+
+msgid "up"
+msgstr "已连通"
+
+msgid "down"
+msgstr "断开"
+
+msgid "No WAN interface detected right now."
+msgstr "当前未检测到 WAN 接口。"
+
+msgid "Detected WAN"
+msgstr "检测到的 WAN"
+
+msgid "Read from <code>ubus</code> at page load, so it reflects the live state. The first entry with a default route is the one that gets healed."
+msgstr "页面加载时从 <code>ubus</code> 读取，反映实时状态。第一条带默认路由的接口即为自愈目标。"
+
+msgid "Override WAN interface"
+msgstr "手动指定 WAN 接口"
+
+msgid "Leave empty to auto-detect. Set this only when auto-detection picks the wrong interface (for example with two uplinks). Use the <em>logical</em> name, e.g. <code>wan</code>, not the device name <code>eth1</code>."
+msgstr "留空则自动检测。仅在自动检测选错接口时填写（例如有两条上行）。请填<em>逻辑</em>名称，如 <code>wan</code>，不是设备名 <code>eth1</code>。"
+
+msgid "auto"
+msgstr "自动"
+
+msgid "Outage grace period"
+msgstr "断网宽限时间"
+
+msgid "How long the link must stay unreachable before the first recovery step runs. Accepts <code>60</code>, <code>5m</code>, <code>1h</code>. The reload step waits twice this long, the reboot step four times."
+msgstr "链路需持续不通多久才执行第一步恢复。支持 <code>60</code>、<code>5m</code>、<code>1h</code>。重载网络等待两倍时长，重启等待四倍。"
+
+msgid "Probe interval"
+msgstr "探测间隔"
+
+msgid "How often to probe. Must not exceed the grace period."
+msgstr "多久探测一次。不能超过断网宽限时间。"
+
+msgid "Probe IPv4"
+msgstr "探测 IPv4"
+
+msgid "On by default."
+msgstr "默认开启。"
+
+msgid "IPv4 targets"
+msgstr "IPv4 探测目标"
+
+msgid "Any single target answering counts as \"up\". Mixing resolvers and hostnames catches both routing and DNS failures. Ali and Tencent resolvers are pre-filled because they answer ICMP reliably from mainland China."
+msgstr "任意一个目标有响应即算连通。同时混用解析器与域名，可同时发现路由故障和 DNS 故障。预置阿里与腾讯解析器，因为它们在国内外 ICMP 响应稳定。"
+
+msgid "Probe IPv6"
+msgstr "探测 IPv6"
+
+msgid "Off by default. Turning this on when the WAN has no working IPv6 would make every probe fail and the supervisor would keep healing a healthy link. It is refused automatically when the kernel has no IPv6 support."
+msgstr "默认关闭。WAN 没有可用 IPv6 时开启会让每次探测都失败，守护会反复\"修复\"一条其实正常的链路。内核不支持 IPv6 时会自动拒绝开启。"
+
+msgid "IPv6 targets"
+msgstr "IPv6 探测目标"
+
+msgid "IPv6 is only consulted when IPv4 looks healthy, so a v6-only hiccup never triggers an IPv4 recovery."
+msgstr "仅在 IPv4 正常时才参考 IPv6，因此纯 v6 抖动不会触发 IPv4 侧的恢复动作。"
+
+msgid "Allow reboot as the last resort"
+msgstr "允许重启作为最后手段"
+
+msgid "<b>Off by default.</b> When enabled, a link that stays down for four grace periods triggers a reboot. Only turn this on for a device you cannot reach any other way &mdash; a wrong setting here causes reboot loops."
+msgstr "<b>默认关闭。</b>开启后，链路持续断开四个宽限周期就会重启。仅对无法用其他方式触达的设备开启 &mdash; 设置不当会导致反复重启。"
+
+msgid "Forced reboot delay"
+msgstr "强制重启延迟"
+
+msgid "Seconds to wait after requesting a reboot before forcing it. Only used when reboot escalation is enabled."
+msgstr "发起重启后等待多少秒再强制执行。仅在启用重启升级时有效。"

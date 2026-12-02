@@ -93,6 +93,195 @@ call_apply() {
 	echo '{"ok":1}'
 }
 
+# ---------------------------------------------------------------- 线路带宽配置
+# Reads/writes the same UCI the core script consumes. Kept in the shim rather
+# than in the LuCI JS so the write path is one place, and so a config edit via
+# uci on the command line and via the web UI behave identically.
+
+call_get_config() {
+	local en dl ul iv
+	en=$(uci -q get speedlimit.settings.enabled);   en=${en:-1}
+	dl=$(uci -q get speedlimit.settings.downline)
+	ul=$(uci -q get speedlimit.settings.upline)
+	# Fall back to the legacy options so an upgraded device still reports the
+	# rate it is actually using.
+	[ -n "$dl" ] || dl=$(uci -q get speedlimit.settings.total_down)
+	[ -n "$ul" ] || ul=$(uci -q get speedlimit.settings.total_up)
+	dl=${dl:-1000}; ul=${ul:-1000}
+	iv=$(uci -q get speedlimit.settings.interval);  iv=${iv:-3}
+	printf '{"ok":1,"enabled":"%s","downline":"%s","upline":"%s","interval":"%s"}\n' \
+		"$en" "$dl" "$ul" "$iv"
+}
+
+call_set_config() {
+	local en dl ul iv
+	json_get_var en enabled
+	json_get_var dl downline
+	json_get_var ul upline
+	json_get_var iv interval
+
+	# Reject non-numeric rates instead of silently writing 0, which would make
+	# the shaper fall back to its default and confuse the operator.
+	for v in "$dl" "$ul"; do
+		[ -z "$v" ] && continue
+		echo "$v" | grep -qE '^[0-9]+([.][0-9]+)?$' || {
+			echo '{"ok":0,"error":"bandwidth must be a number"}'
+			return
+		}
+	done
+
+	[ -n "$en" ] && uci -q set speedlimit.settings.enabled="$en"
+	[ -n "$dl" ] && uci -q set speedlimit.settings.downline="$dl"
+	[ -n "$ul" ] && uci -q set speedlimit.settings.upline="$ul"
+	[ -n "$iv" ] && uci -q set speedlimit.settings.interval="$iv"
+	uci -q commit speedlimit
+
+	$CORE apply >/dev/null 2>&1
+	echo '{"ok":1}'
+}
+
+# ---------------------------------------------------------------- 每主机定时规则
+# Sections of type "sched" carrying ip/mac + weekday/hour window + down/up.
+# The core script reads the same sections, so no state is duplicated here.
+call_hsched_list() {
+	local ip mac first=1 sec sip smac
+	json_get_var ip ip
+	json_get_var mac mac
+	echo -n '{"ok":1,"rules":['
+	for sec in $(uci -q show speedlimit 2>/dev/null | sed -n 's/^speedlimit\.\([^.=]*\)=sched$/\1/p'); do
+		sip=$(uci -q get "speedlimit.$sec.ip")
+		smac=$(uci -q get "speedlimit.$sec.mac")
+		if [ -n "$mac" ] && [ "$smac" = "$mac" ]; then :
+		elif [ -n "$ip" ] && [ "$sip" = "$ip" ]; then :
+		else continue; fi
+		[ "$first" -eq 1 ] || echo -n ','
+		first=0
+		printf '{"id":"%s","enabled":"%s","days":"%s","start_hour":"%s","end_hour":"%s","down":"%s","up":"%s"}' \
+			"$sec" \
+			"$(uci -q get "speedlimit.$sec.enabled")" \
+			"$(uci -q get "speedlimit.$sec.days")" \
+			"$(uci -q get "speedlimit.$sec.start_hour")" \
+			"$(uci -q get "speedlimit.$sec.end_hour")" \
+			"$(uci -q get "speedlimit.$sec.down")" \
+			"$(uci -q get "speedlimit.$sec.up")"
+	done
+	echo ']}'
+}
+
+call_hsched_save() {
+	local id ip mac en days sh eh dn up v
+	json_get_var id id
+	json_get_var ip ip
+	json_get_var mac mac
+	json_get_var en enabled
+	json_get_var days days
+	json_get_var sh start_hour
+	json_get_var eh end_hour
+	json_get_var dn down
+	json_get_var up up
+
+	[ -n "$ip" ] || [ -n "$mac" ] || { echo '{"ok":0,"error":"no host"}'; return; }
+	for v in "$sh" "$eh" "$dn" "$up"; do
+		[ -z "$v" ] && continue
+		echo "$v" | grep -qE '^[0-9]+([.][0-9]+)?$' || {
+			echo '{"ok":0,"error":"numeric field required"}'
+			return
+		}
+	done
+
+	[ -n "$id" ] || id="hs_$(date +%s)"
+	uci -q set "speedlimit.$id=sched"
+	[ -n "$ip" ]   && uci -q set "speedlimit.$id.ip=$ip"
+	[ -n "$mac" ]  && uci -q set "speedlimit.$id.mac=$mac"
+	[ -n "$en" ]   && uci -q set "speedlimit.$id.enabled=$en"
+	[ -n "$days" ] && uci -q set "speedlimit.$id.days=$days"
+	[ -n "$sh" ]   && uci -q set "speedlimit.$id.start_hour=$sh"
+	[ -n "$eh" ]   && uci -q set "speedlimit.$id.end_hour=$eh"
+	[ -n "$dn" ]   && uci -q set "speedlimit.$id.down=$dn"
+	[ -n "$up" ]   && uci -q set "speedlimit.$id.up=$up"
+	uci -q commit speedlimit
+
+	$CORE apply >/dev/null 2>&1
+	printf '{"ok":1,"id":"%s"}\n' "$id"
+}
+
+call_hsched_delete() {
+	local id
+	json_get_var id id
+	[ -n "$id" ] || { echo '{"ok":0,"error":"no id"}'; return; }
+	uci -q delete "speedlimit.$id"
+	uci -q commit speedlimit
+	$CORE apply >/dev/null 2>&1
+	echo '{"ok":1}'
+}
+
+# ---------------------------------------------------------------- 时间规则
+call_schedule_list() {
+	local first=1 sec
+	echo -n '{"ok":1,"rules":['
+	for sec in $(uci -q show speedlimit 2>/dev/null | sed -n 's/^speedlimit\.\([^.=]*\)=schedule$/\1/p'); do
+		[ "$first" -eq 1 ] || echo -n ','
+		first=0
+		printf '{"id":"%s","enabled":"%s","days":"%s","start_hour":"%s","end_hour":"%s","day_from":"%s","day_to":"%s","line_down":"%s","line_up":"%s"}' \
+			"$sec" \
+			"$(uci -q get "speedlimit.$sec.enabled")" \
+			"$(uci -q get "speedlimit.$sec.days")" \
+			"$(uci -q get "speedlimit.$sec.start_hour")" \
+			"$(uci -q get "speedlimit.$sec.end_hour")" \
+			"$(uci -q get "speedlimit.$sec.day_from")" \
+			"$(uci -q get "speedlimit.$sec.day_to")" \
+			"$(uci -q get "speedlimit.$sec.line_down")" \
+			"$(uci -q get "speedlimit.$sec.line_up")"
+	done
+	echo ']}'
+}
+
+call_schedule_save() {
+	local id en days sh eh df dt ld lu
+	json_get_var id id
+	json_get_var en enabled
+	json_get_var days days
+	json_get_var sh start_hour
+	json_get_var eh end_hour
+	json_get_var df day_from
+	json_get_var dt day_to
+	json_get_var ld line_down
+	json_get_var lu line_up
+
+	for v in "$sh" "$eh" "$ld" "$lu"; do
+		[ -z "$v" ] && continue
+		echo "$v" | grep -qE '^[0-9]+([.][0-9]+)?$' || {
+			echo '{"ok":0,"error":"numeric field required"}'
+			return
+		}
+	done
+
+	[ -n "$id" ] || id="sched_$(date +%s)"
+	uci -q set "speedlimit.$id=schedule"
+	[ -n "$en" ]   && uci -q set "speedlimit.$id.enabled=$en"
+	[ -n "$days" ] && uci -q set "speedlimit.$id.days=$days"
+	[ -n "$sh" ]   && uci -q set "speedlimit.$id.start_hour=$sh"
+	[ -n "$eh" ]   && uci -q set "speedlimit.$id.end_hour=$eh"
+	[ -n "$df" ]   && uci -q set "speedlimit.$id.day_from=$df"
+	[ -n "$dt" ]   && uci -q set "speedlimit.$id.day_to=$dt"
+	[ -n "$ld" ]   && uci -q set "speedlimit.$id.line_down=$ld"
+	[ -n "$lu" ]   && uci -q set "speedlimit.$id.line_up=$lu"
+	uci -q commit speedlimit
+
+	$CORE apply >/dev/null 2>&1
+	printf '{"ok":1,"id":"%s"}\n' "$id"
+}
+
+call_schedule_delete() {
+	local id
+	json_get_var id id
+	[ -n "$id" ] || { echo '{"ok":0,"error":"no id"}'; return; }
+	uci -q delete "speedlimit.$id"
+	uci -q commit speedlimit
+	$CORE apply >/dev/null 2>&1
+	echo '{"ok":1}'
+}
+
 case "$1" in
 	list)
 		cat <<'EOF'
@@ -104,7 +293,15 @@ case "$1" in
 	"unkick": { "ip": "str", "mac": "str" },
 	"black": { "ip": "str", "mac": "str" },
 	"unblack": { "ip": "str", "mac": "str" },
-	"apply": {}
+	"apply": {},
+	"get_config": {},
+	"set_config": { "downline": "str", "upline": "str", "interval": "str", "enabled": "str" },
+	"schedule_list": {},
+	"schedule_save": { "id": "str", "enabled": "str", "days": "str", "start_hour": "str", "end_hour": "str", "day_from": "str", "day_to": "str", "line_down": "str", "line_up": "str" },
+	"schedule_delete": { "id": "str" },
+	"hsched_list": { "ip": "str", "mac": "str" },
+	"hsched_save": { "id": "str", "ip": "str", "mac": "str", "enabled": "str", "days": "str", "start_hour": "str", "end_hour": "str", "down": "str", "up": "str" },
+	"hsched_delete": { "id": "str" }
 }
 EOF
 		;;
@@ -120,6 +317,14 @@ EOF
 			black)     call_black ;;
 			unblack)   call_unblack ;;
 			apply)     call_apply ;;
+			get_config)      call_get_config ;;
+			set_config)      call_set_config ;;
+			schedule_list)   call_schedule_list ;;
+			schedule_save)   call_schedule_save ;;
+			schedule_delete) call_schedule_delete ;;
+			hsched_list)     call_hsched_list ;;
+			hsched_save)     call_hsched_save ;;
+			hsched_delete)   call_hsched_delete ;;
 			*) echo '{"ok":0,"error":"unknown method"}' ;;
 		esac
 		;;

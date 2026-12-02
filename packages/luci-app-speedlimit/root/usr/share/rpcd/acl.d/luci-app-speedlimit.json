@@ -1,15 +1,33 @@
 {
-	"luci-app-speedlimit": {
-		"description": "Grant access to speedlimit procedures",
-		"read": {
-			"ubus": {
-				"luci.speedlimit": [ "status" ]
-			}
-		},
-		"write": {
-			"ubus": {
-				"luci.speedlimit": [ "set_limit", "set_name", "kick", "unkick", "black", "unblack", "apply" ]
-			}
-		}
-	}
+  "luci-app-speedlimit": {
+    "description": "Grant access to speedlimit procedures",
+    "read": {
+      "ubus": {
+        "luci.speedlimit": [
+          "status"
+        ]
+      }
+    },
+    "write": {
+      "ubus": {
+        "luci.speedlimit": [
+          "set_limit",
+          "set_name",
+          "kick",
+          "unkick",
+          "black",
+          "unblack",
+          "apply",
+          "get_config",
+          "set_config",
+          "schedule_list",
+          "schedule_save",
+          "schedule_delete",
+          "hsched_list",
+          "hsched_save",
+          "hsched_delete"
+        ]
+      }
+    }
+  }
 }

@@ -34,7 +34,10 @@ return view.extend({
 			.filter(function (l) { return l.trim() !== ''; })
 			.map(function (l) {
 				var p = l.split('\t');
-				return { name: p[0], proto: p[1], device: p[2], gateway: p[3], up: p[4] };
+				return {
+					name: p[0], proto: p[1], device: p[2], gateway: p[3], up: p[4],
+					addr4: p[5], addr6: p[6], gateway6: p[7]
+				};
 			});
 
 		var m, s, o;
@@ -56,9 +59,18 @@ return view.extend({
 		/* ---- detection result ---- */
 		var rows = wanRows.length
 			? wanRows.map(function (r) {
-				return '<li><b>%s</b> &mdash; proto %s, device %s, gateway %s, %s</li>'
+				var v4 = (r.addr4 && r.addr4 !== '-') ? r.addr4 : _('none');
+				var v6 = (r.addr6 && r.addr6 !== '-') ? r.addr6 : _('none');
+				var line = '<li><b>%s</b> &mdash; proto %s, device %s, gateway %s, %s'
 					.format(r.name, r.proto, r.device, r.gateway,
 						r.up === 'true' ? _('up') : _('down'));
+				line += '<br><span style="color:#666">IPv4: %s'.format(v4);
+				if (r.gateway6 && r.gateway6 !== '-')
+					line += ' &nbsp; IPv6: %s (gw %s)'.format(v6, r.gateway6);
+				else
+					line += ' &nbsp; IPv6: %s'.format(v6);
+				line += '</span></li>';
+				return line;
 			}).join('')
 			: '<li>' + _('No WAN interface detected right now.') + '</li>';
 

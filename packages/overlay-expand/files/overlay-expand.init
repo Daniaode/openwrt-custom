@@ -1,0 +1,21 @@
+#!/bin/sh /etc/rc.common
+# Mount the data partition on every boot, after the filesystem layer is up.
+#
+# The preinit hook does the same thing earlier, but preinit runs before udev
+# has settled and a slow disk may not be visible yet. Doing it again here is
+# harmless (mount checks whether the device is already mounted) and covers the
+# case where the device appeared late.
+
+START=19
+STOP=95
+
+start_service() {
+	[ "$(uci -q get overlay.settings.enabled)" = "0" ] && return 0
+	[ -x /usr/sbin/overlay-expand ] || return 0
+	/usr/sbin/overlay-expand provision >/dev/null 2>&1
+	/usr/sbin/overlay-expand mount >/dev/null 2>&1
+}
+
+service_triggers() {
+	procd_add_reload_trigger overlay
+}

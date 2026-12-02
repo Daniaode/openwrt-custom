@@ -1,0 +1,158 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: luci-app-speedlimit\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: zh_Hans\n"
+"PO-Revision-Date: 2026-12-02 01:30+0800\n"
+"Last-Translator: Daniaode\n"
+"Language-Team: zh_Hans\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "Mon"
+msgstr "周一"
+
+msgid "Tue"
+msgstr "周二"
+
+msgid "Wed"
+msgstr "周三"
+
+msgid "Thu"
+msgstr "周四"
+
+msgid "Fri"
+msgstr "周五"
+
+msgid "Sat"
+msgstr "周六"
+
+msgid "Sun"
+msgstr "周日"
+
+msgid "Every day"
+msgstr "每天"
+
+msgid "Bandwidth Limiting"
+msgstr "带宽限速"
+
+msgid "Set the real line rate and, optionally, a schedule that lowers it during specific hours. Per-client limits are managed on the <em>Clients</em> page."
+msgstr "设置真实线路带宽，并可选择在指定时段自动降低带宽。单机限速在<em>客户端</em>页面管理。"
+
+msgid "Line Bandwidth"
+msgstr "线路带宽"
+
+msgid "Enable shaping"
+msgstr "启用限速"
+
+msgid "Download bandwidth"
+msgstr "下行带宽"
+
+msgid "What the ISP actually delivers, in <b>Mbit/s</b>. The shaper is configured 20% above this value: an HTB root class set exactly at the line rate becomes the bottleneck itself, which raises latency and lowers throughput at full speed."
+msgstr "运营商实际给的带宽，单位 <b>Mbit/s</b>。限速会按此值上浮 20% 配置：HTB 根类若正好等于线路带宽，它自身就成了瓶颈，满速时延迟升高、吞吐反而下降。"
+
+msgid "Upload bandwidth"
+msgstr "上行带宽"
+
+msgid "In <b>Mbit/s</b>. Same 20% headroom applies."
+msgstr "单位 <b>Mbit/s</b>。同样上浮 20%。"
+
+msgid "Sample interval"
+msgstr "采样周期"
+
+msgid "Seconds between accounting samples. Lower is more accurate but costs more CPU; 3 seconds is a good balance on x86."
+msgstr "两次流量统计之间的秒数。越小越精确但更耗 CPU；x86 上 3 秒是较好的平衡点。"
+
+msgid "Effective shaping rate"
+msgstr "实际生效速率"
+
+msgid "What the kernel is actually configured with, after the 20% headroom."
+msgstr "上浮 20% 之后，内核实际配置的速率。"
+
+msgid "Time-based rules"
+msgstr "时间规则"
+
+msgid "While a rule is active the line rate is lowered to the value in that rule; when it ends the rate returns to the default above. Rules are checked in the order listed and the first match wins. A start hour greater than the end hour means the window crosses midnight."
+msgstr "规则生效期间，线路带宽降到该规则指定的值；结束后恢复到上面的默认带宽。规则按列表顺序匹配，第一条命中的生效。开始小时大于结束小时表示跨夜。"
+
+msgid "Add rule"
+msgstr "添加规则"
+
+msgid "No rules defined."
+msgstr "尚未定义规则。"
+
+msgid "Enabled"
+msgstr "启用"
+
+msgid "Days"
+msgstr "星期"
+
+msgid "Hours"
+msgstr "时段"
+
+msgid "Day of month"
+msgstr "每月日期"
+
+msgid "Rate (Mbit)"
+msgstr "带宽（Mbit）"
+
+msgid "overnight"
+msgstr "跨夜"
+
+msgid "yes"
+msgstr "是"
+
+msgid "no"
+msgstr "否"
+
+msgid "Edit"
+msgstr "编辑"
+
+msgid "Delete"
+msgstr "删除"
+
+msgid "Start hour"
+msgstr "开始小时"
+
+msgid "0–24"
+msgstr "0–24"
+
+msgid "End hour"
+msgstr "结束小时"
+
+msgid "If smaller than start hour, the window crosses midnight"
+msgstr "若小于开始小时，表示跨夜"
+
+msgid "Day of month from"
+msgstr "每月起始日"
+
+msgid "Day of month to"
+msgstr "每月结束日"
+
+msgid "Download in this window"
+msgstr "该时段下行带宽"
+
+msgid "Upload in this window"
+msgstr "该时段上行带宽"
+
+msgid "Add time rule"
+msgstr "添加时间规则"
+
+msgid "Edit time rule"
+msgstr "编辑时间规则"
+
+msgid "Save"
+msgstr "保存"
+
+msgid "Save failed: "
+msgstr "保存失败："
+
+msgid "Delete rule"
+msgstr "删除规则"
+
+msgid "This rule will be removed. Shaping continues with the default rate."
+msgstr "该规则将被删除。限速按默认带宽继续。"
+
+msgid "Saved. The shaper was rebuilt with the new rate."
+msgstr "已保存。限速已按新带宽重建。"

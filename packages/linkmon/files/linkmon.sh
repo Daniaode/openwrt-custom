@@ -151,6 +151,46 @@ stage_reload() {
 	sleep 10
 }
 
+# Bring IPv6 back without touching IPv4 when possible.
+#
+# Order matters: on a dual-stack DHCP WAN the DHCPv6 client runs on the <wan>6
+# alias, so re-upping just that alias refreshes the prefix/address without
+# dropping IPv4 traffic. PPPoE carries IPv6 inside the session, so there the
+# only way is to renegotiate the link. A bare `renew` is tried for everything
+# else before falling back to a full ifdown/ifup.
+v6_renew() {
+	local wan="$1" proto
+
+	proto=$(uci -q get "network.$wan.proto")
+	log "ipv6 recovery: refreshing IPv6 on $wan (proto=${proto:-?})"
+
+	if ubus list "network.interface.${wan}6" >/dev/null 2>&1; then
+		ifdown "${wan}6" >/dev/null 2>&1
+		ifup "${wan}6" >/dev/null 2>&1
+		ubus call "network.interface.${wan}6" renew >/dev/null 2>&1
+		sleep 3
+	fi
+
+	case "$proto" in
+		pppoe)
+			# IPv6 rides inside the PPP session; a renew cannot recreate it.
+			log "ipv6 recovery: reconnecting PPPoE $wan"
+			ifdown "$wan" >/dev/null 2>&1
+			sleep 2
+			ifup "$wan" >/dev/null 2>&1
+			;;
+		*)
+			ubus call "network.interface.$wan" renew >/dev/null 2>&1 || {
+				ifdown "$wan" >/dev/null 2>&1
+				sleep 2
+				ifup "$wan" >/dev/null 2>&1
+			}
+			;;
+	esac
+
+	sleep 5
+}
+
 stage_reboot() {
 	log "recovery stage 3/3: reboot (link down for $(( NOW - DOWN_SINCE ))s)"
 	sync
@@ -189,6 +229,7 @@ main() {
 	[ "$uptime_now" -lt "$period" ] && sleep $(( period - uptime_now ))
 
 	local down_since=0 stage_done=0 wan last_family
+	local v6_fail_since=0 v6_tries=0
 	local NOW
 
 	log "started: period=${period}s ping=${pingperiod}s family=$family reboot_enable=$reboot_enable"
@@ -206,6 +247,16 @@ main() {
 		local dev up=1
 		dev="$(wan_l3_device "$wan")"
 
+		# Probe each family once and keep both results; the decision below and
+		# the IPv6 repair block both need them.
+		local v4_ok=-1 v6_ok=-1 gw_ok=0
+		if [ -n "$hosts4" ]; then
+			if probe_hosts "$hosts4" ipv4 "$dev"; then v4_ok=1; else v4_ok=0; fi
+		fi
+		if [ -n "$hosts6" ]; then
+			if probe_hosts "$hosts6" ipv6 "$dev"; then v6_ok=1; else v6_ok=0; fi
+		fi
+
 		# Family policy:
 		#   only IPv4 enabled -> IPv4 decides
 		#   only IPv6 enabled -> IPv6 decides
@@ -213,28 +264,22 @@ main() {
 		#
 		# The last rule matters: a dual-stack WAN whose IPv6 prefix went stale
 		# while IPv4 still works is not an outage, and bouncing the interface
-		# for it would be worse than doing nothing. An earlier revision required
-		# both families to answer, which turned every v6 hiccup into a recovery.
-		local gw_ok=0
-
+		# for it would be worse than doing nothing.
 		if [ "$family" = "ipv6" ]; then
-			if [ -n "$hosts6" ] && probe_hosts "$hosts6" ipv6 "$dev"; then
-				up=0
-			fi
+			up=0
+			[ "$v6_ok" = "0" ] && up=1
 		else
-			if [ -z "$hosts4" ]; then
+			if [ "$v4_ok" = "-1" ]; then
 				# No IPv4 targets configured: treat IPv4 as healthy rather than
 				# declaring an outage on every single loop iteration.
 				up=0
-			elif probe_hosts "$hosts4" ipv4 "$dev"; then
+			elif [ "$v4_ok" = "1" ]; then
 				up=0
 			else
 				# Classify the outage for the log, but do NOT suppress recovery.
 				# "Upstream targets dead while the gateway still answers" is the
 				# most common real outage (ISP side broken), so treating it as a
-				# reason to stand down would make the supervisor useless. The
-				# escalation is still staged, and stage 1 (ifup) is harmless on a
-				# link that is already up.
+				# reason to stand down would make the supervisor useless.
 				local gw
 				for gw in $(wan_gateways "$wan"); do
 					if ping_one "$gw" ipv4 "$dev"; then
@@ -243,12 +288,29 @@ main() {
 					fi
 				done
 
-				# IPv4 failed. If IPv6 is also enabled and answers, the link is
-				# still usable, so do not escalate.
-				if [ -n "$hosts6" ] && probe_hosts "$hosts6" ipv6 "$dev"; then
-					up=0
-				fi
+				up=1
+				[ "$v6_ok" = "1" ] && up=0
 			fi
+		fi
+
+		# IPv6 repair, independent of the IPv4 verdict: with IPv6 probing on, a
+		# v6-only failure still re-triggers upstream IPv6 acquisition instead of
+		# waiting for IPv4 to break too. Capped at three attempts per outage so a
+		# provider that simply has no IPv6 does not cause an endless renew loop.
+		if [ "$v6_ok" = "0" ]; then
+			if [ "$v6_fail_since" -eq 0 ]; then
+				v6_fail_since="$NOW"
+				v6_tries=0
+				log "ipv6 unreachable (wan=$wan dev=${dev:-?}) failed:$STATE_LAST_FAILED"
+			fi
+			if [ $(( NOW - v6_fail_since )) -ge "$grace_ifup" ] && [ "$v6_tries" -lt 3 ]; then
+				v6_tries=$(( v6_tries + 1 ))
+				v6_renew "$wan"
+			fi
+		elif [ "$v6_ok" = "1" ] && [ "$v6_fail_since" -ne 0 ]; then
+			log "ipv6 recovered after $(( NOW - v6_fail_since ))s (wan=$wan)"
+			v6_fail_since=0
+			v6_tries=0
 		fi
 
 		if [ "$up" -eq 0 ]; then
@@ -295,7 +357,7 @@ main() {
 # so the frontend can show what was actually detected instead of making the
 # operator guess a name (PPPoE/DHCP deployments differ).
 list_wan() {
-	local i st proto dev gw up
+	local i st proto dev gw up a4 a6 gw6
 
 	for i in $(ubus list 'network.interface.*' 2>/dev/null | sed 's/^network\.interface\.//'); do
 		case "$i" in
@@ -307,8 +369,12 @@ list_wan() {
 		dev="$(echo "$st" | jsonfilter -e '@.l3_device' 2>/dev/null)"
 		up="$(echo "$st" | jsonfilter -e '@.up' 2>/dev/null)"
 		gw="$(echo "$st" | jsonfilter -e '@.route[@.target="0.0.0.0"].nexthop' 2>/dev/null | head -1)"
+		gw6="$(echo "$st" | jsonfilter -e '@.route[@.target="::"].nexthop' 2>/dev/null | head -1)"
+		a4="$(echo "$st" | jsonfilter -e '@["ipv4-address"][*].address' 2>/dev/null | head -1)"
+		a6="$(echo "$st" | jsonfilter -e '@["ipv6-address"][*].address' 2>/dev/null | head -1)"
 
-		printf '%s\t%s\t%s\t%s\t%s\n' "$i" "${proto:-?}" "${dev:--}" "${gw:--}" "${up:-?}"
+		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+			"$i" "${proto:-?}" "${dev:--}" "${gw:--}" "${up:-?}" "${a4:--}" "${a6:--}" "${gw6:--}"
 	done
 }
 

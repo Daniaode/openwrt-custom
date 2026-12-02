@@ -29,6 +29,38 @@ mkdir -p "$DIR" "$RUNDIR" 2>/dev/null
 log() { logger -t speedlimit "$*" 2>/dev/null; }
 cfg() { uci -q get "$COF.$1" 2>/dev/null; }
 mbit2kbit() { awk -v v="${1:-0}" 'BEGIN{printf "%d", v*1000}'; }
+
+# Total shaping bandwidth, in kbit.
+#
+# The operator enters the real line rate (what the ISP sells). The shaper is
+# configured 20% above that, because an HTB root class set exactly at the line
+# rate becomes the bottleneck itself: the moment the ISP delivers the full rate
+# the queue builds up inside the router, latency climbs and throughput drops
+# below what the line could do. With 20% headroom HTB only shapes traffic that
+# genuinely exceeds the line, and the ISP-side policer is what limits the rest.
+#
+# Falls back to the legacy total_down/total_up options so an upgraded device
+# with only those set keeps its previous behaviour.
+line_kbit() { # $1=down|up
+	local v raw ovr
+
+	# A matching time rule overrides the configured line rate.
+	ovr="$RUNDIR/schedule"
+	if [ -f "$ovr" ]; then
+		if [ "$1" = "down" ]; then v=$(awk '{print $1}' "$ovr"); else v=$(awk '{print $2}' "$ovr"); fi
+		raw=$(mbit2kbit "$v")
+		[ "${raw:-0}" -gt 0 ] 2>/dev/null && { echo $(( raw * 12 / 10 )); return 0; }
+	fi
+
+	v=$(cfg "settings.${1}line")
+	if [ -n "$v" ]; then
+		raw=$(mbit2kbit "$v")
+		[ "${raw:-0}" -gt 0 ] 2>/dev/null && { echo $(( raw * 12 / 10 )); return 0; }
+	fi
+	raw=$(mbit2kbit "$(cfg "settings.total_${1}")")
+	[ "${raw:-0}" -gt 0 ] 2>/dev/null && { echo "$raw"; return 0; }
+	echo $DEFKBIT
+}
 valid_ip() { echo "$1" | grep -qE '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; }
 
 key_of() {
@@ -50,8 +82,17 @@ lan_ports() {
 	lan=$(cfg settings.lan); lan=${lan:-br-lan}
 	explicit=$(cfg settings.lan_port)
 	if [ -n "$explicit" ]; then echo "$explicit"; return 0; fi
+	# Only real physical ports carry the bridge traffic this shaping targets.
+	# This firmware also puts a virtual "dheth*" member on br-lan for the
+	# offload path; counting it halves the per-port rate (120 Mbit became
+	# 60 Mbit per port with two members) while the real traffic never crosses
+	# it, so skip any member that has no queue discipline of its own.
 	for p in /sys/class/net/"$lan"/brif/*; do
-		[ -e "$p" ] && basename "$p"
+		[ -e "$p" ] || continue
+		p=$(basename "$p")
+		case "$p" in dheth*) continue ;; esac
+		[ -d "/sys/class/net/$p/queues" ] || continue
+		echo "$p"
 	done
 }
 
@@ -111,8 +152,8 @@ mk_root() { # $1=dev $2=handle $3=kbit
 
 tree_build() {
 	local td tu wan p n share
-	td=$(mbit2kbit "$(cfg settings.total_down)"); [ "${td:-0}" -gt 0 ] 2>/dev/null || td=$DEFKBIT
-	tu=$(mbit2kbit "$(cfg settings.total_up)");   [ "${tu:-0}" -gt 0 ] 2>/dev/null || tu=$DEFKBIT
+	td=$(line_kbit down)
+	tu=$(line_kbit up)
 	wan=$(wan_dev)
 
 	# 下行：每个 LAN 成员端口 egress 一棵 HTB（桥内转发只经过端口）
@@ -144,6 +185,9 @@ build_host_list() {
 		now=$(date +%s)
 		: > "$seen_file"; : > "$seen_ip"; : > "$know_tmp"
 
+		# One hosthints dump per build; host_name() reads it per host.
+		refresh_hosthints
+
 		cidr=$(lan_cidr)
 
 		# 1) 已配置主机（始终保留）
@@ -159,7 +203,7 @@ build_host_list() {
 			grep -qxF "$key" "$seen_file" 2>/dev/null && continue
 			grep -qxF "$ip" "$seen_ip" 2>/dev/null && continue
 			echo "$key" >> "$seen_file"; echo "$ip" >> "$seen_ip"
-			echo "$key|${mac:-?}|$ip|${name:-$(lease_name "$ip")}|${down:-0}|${up:-0}|${prio:-1}|${gd:-0}|${gu:-0}|$(v6_of "$mac")"
+			echo "$key|${mac:-?}|$ip|$(host_name "$ip" "$mac" "$name")|${down:-0}|${up:-0}|${prio:-1}|${gd:-0}|${gu:-0}|$(v6_of "$mac")"
 			[ -n "$mac" ] && echo "$key|${mac}|$ip|${name:-$ip}|$now" >> "$know_tmp"
 		done
 
@@ -173,7 +217,7 @@ build_host_list() {
 			grep -qxF "$key" "$seen_file" 2>/dev/null && continue
 			grep -qxF "$ip" "$seen_ip" 2>/dev/null && continue
 			echo "$key" >> "$seen_file"; echo "$ip" >> "$seen_ip"
-			echo "$key|$mac|$ip|${name:-$(lease_name "$ip")}|0|0|1|0|0|$(v6_of "$mac")"
+			echo "$key|$mac|$ip|$(host_name "$ip" "$mac" "$name")|0|0|1|0|0|$(v6_of "$mac")"
 			echo "$key|$mac|$ip|${name:-$ip}|$now" >> "$know_tmp"
 		done
 
@@ -192,6 +236,107 @@ build_host_list() {
 		[ -f "$KNOWN" ] && awk -F'|' -v now="$now" -v keep="$keep_sec" '$5+0+keep > now' "$KNOWN" >> "$know_tmp"
 		sort -t'|' -k1,1 -u "$know_tmp" 2>/dev/null | awk -F'|' '!seen[$1]++' > "$KNOWN"
 		rm -f "$know_tmp"
+}
+
+# ---------------------------------------------------------------- 主机名
+# Same source the Status -> Overview page uses: luci-rpc getHostHints
+# aggregates DHCP leases, ARP/neighbour entries and /etc/hosts into one
+# per-MAC record. Reading it here keeps both pages consistent instead of
+# inventing a second, weaker name source.
+HOSTHINTS="$RUNDIR/hosthints.json"
+
+refresh_hosthints() {
+	ubus call luci-rpc getHostHints > "$HOSTHINTS" 2>/dev/null || : > "$HOSTHINTS"
+}
+
+hh_name() { # $1=mac -> name or empty
+	local mac="$1" n
+	[ -s "$HOSTHINTS" ] || return 0
+	# hosthints keys are uppercase MACs; ARP and leases are not always, so try
+	# the value as given and both cases before giving up.
+	for m in "$mac" "$(echo "$mac" | tr 'a-f' 'A-F')" "$(echo "$mac" | tr 'A-F' 'a-f')"; do
+		n=$(jsonfilter -i "$HOSTHINTS" -e "@[\"$m\"].name" 2>/dev/null)
+		[ -n "$n" ] && { echo "$n"; return 0; }
+	done
+	return 0
+}
+
+# Display name: operator override > hosthints > DHCP lease field > address.
+host_name() { # $1=ip $2=mac $3=configured-name
+	local n="$3"
+	[ -n "$n" ] && { echo "$n"; return 0; }
+	if [ -n "$2" ] && [ "$2" != "?" ]; then
+		n=$(hh_name "$2")
+		[ -n "$n" ] && { echo "$n"; return 0; }
+	fi
+	n=$(lease_name "$1")
+	[ -n "$n" ] && { echo "$n"; return 0; }
+	echo "$1"
+}
+
+# ---------------------------------------------------------------- 连接数
+# One awk pass over nf_conntrack instead of one `conntrack` call per host.
+# The UI polls every 2s, so per-host processes would be dozens of forks a tick.
+conn_map() {
+	[ -r /proc/net/nf_conntrack ] || return 0
+	awk '{
+		delete seen
+		for (i = 1; i <= NF; i++) {
+			if ($i ~ /^src=/ || $i ~ /^dst=/) {
+				split($i, a, "=")
+				if (a[2] != "") seen[a[2]] = 1
+			}
+		}
+		for (k in seen) cnt[k]++
+	} END { for (k in cnt) print k, cnt[k] }' /proc/net/nf_conntrack 2>/dev/null
+}
+
+# ---------------------------------------------------------------- 每主机定时规则
+# Sections of type "sched" carry ip/mac + weekday/hour window + down/up.
+# The active set is computed once per pass into $RUNDIR/hsched_map rather than
+# once per host: the UI poll would otherwise fork `uci` for every host.
+hsched_map() {
+	local sec sip smac days sh eh now_dow dow hour
+
+	now_dow=$(date +%u)
+	case "$now_dow" in
+		1) dow=mon ;; 2) dow=tue ;; 3) dow=wed ;; 4) dow=thu ;;
+		5) dow=fri ;; 6) dow=sat ;; 7) dow=sun ;;
+	esac
+	hour=$(date +%-H)
+	: > "$RUNDIR/hsched_map"
+
+	for sec in $(uci -q show "$COF" 2>/dev/null | sed -n "s/^$COF\.\([^.=]*\)=sched$/\1/p"); do
+		[ "$(uci -q get "$COF.$sec.enabled")" = "1" ] || continue
+		sip=$(uci -q get "$COF.$sec.ip")
+		smac=$(uci -q get "$COF.$sec.mac")
+		[ -n "$sip" ] || [ -n "$smac" ] || continue
+
+		days=$(uci -q get "$COF.$sec.days")
+		if [ -n "$days" ] && [ "$days" != "all" ]; then
+			echo "$days" | tr ',' ' ' | grep -qw "$dow" || continue
+		fi
+
+		sh=$(uci -q get "$COF.$sec.start_hour"); sh=${sh:-0}
+		eh=$(uci -q get "$COF.$sec.end_hour");   eh=${eh:-24}
+		if [ "$sh" -le "$eh" ]; then
+			[ "$hour" -ge "$sh" ] && [ "$hour" -lt "$eh" ] || continue
+		else
+			[ "$hour" -ge "$sh" ] || [ "$hour" -lt "$eh" ] || continue
+		fi
+
+		printf '%s\t%s\t%s %s\n' \
+			"$sip" "$smac" \
+			"$(uci -q get "$COF.$sec.down")" "$(uci -q get "$COF.$sec.up")" \
+			>> "$RUNDIR/hsched_map"
+	done
+}
+
+hsched_lookup() { # $1=ip $2=mac -> "down up" when a rule is active
+	[ -s "$RUNDIR/hsched_map" ] || return 1
+	awk -F'\t' -v i="$1" -v m="$2" '
+		($2 != "" && tolower($2) == tolower(m)) || ($1 != "" && $1 == i) { print $3; found=1; exit }
+		END { exit !found }' "$RUNDIR/hsched_map"
 }
 
 v6_of() { # $1=mac -> 该 MAC 的所有全球 IPv6（逗号分隔，忽略 fe80::）
@@ -232,8 +377,8 @@ usage_get() {
 # ---------------------------------------------------------------- 建类
 rebuild_hosts() {
 	local td tu id key mac ip name down up prio gd gu p dev mode
-	td=$(mbit2kbit "$(cfg settings.total_down)"); [ "${td:-0}" -gt 0 ] 2>/dev/null || td=$DEFKBIT
-	tu=$(mbit2kbit "$(cfg settings.total_up)");   [ "${tu:-0}" -gt 0 ] 2>/dev/null || tu=$DEFKBIT
+	td=$(line_kbit down)
+	tu=$(line_kbit up)
 
 	mode=$(tree_flush; tree_build | tail -1)
 	mode=${mode#mode=}
@@ -243,6 +388,16 @@ rebuild_hosts() {
 	cp -f "$SNAP" "$RUNDIR/hosts.txt" 2>/dev/null
 	while IFS='|' read -r key mac ip name down up prio gd gu ip6; do
 		[ -n "$ip" ] || continue
+
+		# A per-host schedule rule overrides the static limit while its window
+		# is open; the signature below includes the active set so opening and
+		# closing a window rebuilds the tree by itself.
+		local hs
+		if hs=$(hsched_lookup "$ip" "$mac"); then
+			down=${hs%% *}
+			up=${hs##* }
+		fi
+
 		local rd rdk ruk rate_dn ceil_dn rate_up ceil_up prio_n
 		# 统一换算成整数 kbit 再比较（uci 里可能存成 8.000 这种小数）
 		rdk=$(mbit2kbit "$down")
@@ -465,9 +620,103 @@ restore_bans() {
 	done
 }
 
+# ---------------------------------------------------------------- 时间规则
+#
+# A time rule narrows the shaping bandwidth for a window of the week. The
+# window is expressed as: weekday set, hour range, and optionally a day-of-month
+# range. Everything is evaluated against the router's local clock.
+#
+# Rules are applied by rewriting the effective line rate before the HTB tree is
+# built, rather than by touching per-host classes: rebuilding the tree is one
+# atomic operation and cannot leave a host half-shaped if a rule flips.
+#
+# Config shape:
+#   config schedule 'night'
+#       option enabled '1'
+#       option days 'mon tue wed thu fri'   # or 'all'
+#       option start_hour '0'
+#       option end_hour '7'
+#       option day_from '1'
+#       option day_to '31'
+#       option line_down '200'
+#       option line_up '50'
+#
+# Precedence: the first matching enabled rule wins. Rules are read in config
+# order, so a specific rule placed before a broad one takes effect.
+
+# Returns 0 and echoes "<down> <up>" when a rule matches now.
+schedule_match() {
+	local sec="$1" dow hour dom days sh eh df dt now_dow
+	days=$(uci -q get "$COF.$sec.days")
+	sh=$(uci -q get "$COF.$sec.start_hour"); sh=${sh:-0}
+	eh=$(uci -q get "$COF.$sec.end_hour");   eh=${eh:-24}
+	df=$(uci -q get "$COF.$sec.day_from");   df=${df:-1}
+	dt=$(uci -q get "$COF.$sec.day_to");     dt=${dt:-31}
+
+	# date +%u : 1=Monday .. 7=Sunday
+	now_dow=$(date +%u)
+	case "$now_dow" in
+		1) dow=mon ;; 2) dow=tue ;; 3) dow=wed ;; 4) dow=thu ;;
+		5) dow=fri ;; 6) dow=sat ;; 7) dow=sun ;;
+	esac
+	hour=$(date +%-H)
+	dom=$(date +%-d)
+
+	# weekday filter
+	if [ -n "$days" ] && [ "$days" != "all" ]; then
+		echo " $days " | grep -q " $dow " || return 1
+	fi
+
+	# day-of-month filter
+	[ "$dom" -ge "$df" ] || return 1
+	[ "$dom" -le "$dt" ] || return 1
+
+	# hour window; supports wrap-around (e.g. 22 -> 6)
+	if [ "$sh" -le "$eh" ]; then
+		[ "$hour" -ge "$sh" ] && [ "$hour" -lt "$eh" ] || return 1
+	else
+		[ "$hour" -ge "$sh" ] || [ "$hour" -lt "$eh" ] || return 1
+	fi
+
+	echo "$(uci -q get "$COF.$sec.line_down") $(uci -q get "$COF.$sec.line_up")"
+	return 0
+}
+
+# Applies the first matching rule by writing it to the runtime override file
+# that line_kbit() consults. No match clears the override.
+apply_schedule() {
+	local sec active=""
+	local ovr="$RUNDIR/schedule"
+
+	for sec in $(uci -q show "$COF" 2>/dev/null | sed -n "s/^$COF\.\([^.=]*\)=schedule$/\1/p"); do
+		[ "$(uci -q get "$COF.$sec.enabled")" = "1" ] || continue
+		if schedule_match "$sec" >/dev/null 2>&1; then
+			active="$sec"
+			break
+		fi
+	done
+
+	if [ -n "$active" ]; then
+		printf '%s %s\n' \
+			"$(uci -q get "$COF.$active.line_down")" \
+			"$(uci -q get "$COF.$active.line_up")" > "$ovr"
+		# Log the transition once, not on every sync tick.
+		if [ "$(cat "$RUNDIR/schedule.active" 2>/dev/null)" != "$active" ]; then
+			echo "$active" > "$RUNDIR/schedule.active"
+			log "schedule rule '$active' active: down=$(uci -q get "$COF.$active.line_down") up=$(uci -q get "$COF.$active.line_up") Mbit"
+		fi
+	else
+		[ -f "$ovr" ] && rm -f "$ovr"
+		if [ -n "$(cat "$RUNDIR/schedule.active" 2>/dev/null)" ]; then
+			rm -f "$RUNDIR/schedule.active"
+			log "schedule: no rule active, back to default line rate"
+		fi
+	fi
+}
+
 # ---------------------------------------------------------------- 输出
 json_hosts() {
-	local key mac ip name down up prio gd gu id rdl rup u bd bu online comma
+	local key mac ip name down up prio gd gu id rdl rup u bd bu online comma conn sched
 	comma=0
 	echo '['
 	while IFS='|' read -r key mac ip name down up prio gd gu ip6; do
@@ -477,10 +726,12 @@ json_hosts() {
 		rup=$(awk -v k="$key" '$1==k{print $2; exit}' "$RUNDIR/rate_up" 2>/dev/null); rup=${rup:-0}
 		u=$(usage_get "$key"); bd=${u%% *}; bu=${u##* }
 		online=false; is_online "$ip" && online=true
+		conn=$(awk -v i="$ip" '$1==i{print $2; exit}' "$RUNDIR/conn_map" 2>/dev/null); conn=${conn:-0}
+		sched=0; hsched_lookup "$ip" "$mac" >/dev/null 2>&1 && sched=1
 		[ "$comma" -eq 1 ] && echo ','
 		comma=1
-		printf '{"key":"%s","mac":"%s","ip":"%s","ip6":"%s","name":"%s","down":"%s","up":"%s","prio":"%s","gd":"%s","gu":"%s","id":"%s","rate_down":%s,"rate_up":%s,"bytes_down":%s,"bytes_up":%s,"online":%s}' \
-			"$key" "$mac" "$ip" "$ip6" "$name" "${down:-0}" "${up:-0}" "${prio:-1}" "${gd:-0}" "${gu:-0}" "$id" "${rdl:-0}" "${rup:-0}" "${bd:-0}" "${bu:-0}" "$online"
+		printf '{"key":"%s","mac":"%s","ip":"%s","ip6":"%s","name":"%s","down":"%s","up":"%s","prio":"%s","gd":"%s","gu":"%s","id":"%s","rate_down":%s,"rate_up":%s,"bytes_down":%s,"bytes_up":%s,"online":%s,"conn":%s,"sched":%s}' \
+			"$key" "$mac" "$ip" "$ip6" "$name" "${down:-0}" "${up:-0}" "${prio:-1}" "${gd:-0}" "${gu:-0}" "$id" "${rdl:-0}" "${rup:-0}" "${bd:-0}" "${bu:-0}" "$online" "$conn" "$sched"
 	done < "$RUNDIR/hosts.txt"
 	echo ']'
 }
@@ -488,6 +739,7 @@ json_hosts() {
 write_live() {
 	local ts tmp="$LIVE.tmp"
 	ts=$(date +%s)
+	conn_map > "$RUNDIR/conn_map" 2>/dev/null || : > "$RUNDIR/conn_map"
 	{
 		printf '{"ts":%s,"total_down":"%s","total_up":"%s",' \
 			"$ts" "$(cfg settings.total_down)" "$(cfg settings.total_up)"
@@ -503,9 +755,15 @@ write_live() {
 do_sync() {
 	nft_init
 	local sig
+	apply_schedule
+	hsched_map
 	build_host_list > "$SNAP"
 	# 签名包含 LAN 端口集合：桥成员变化时也要重建
+	# 也包含当前生效的时间规则：规则切换会改变线路带宽，必须重建 HTB 树，
+	# 否则旧速率的类会一直保留到主机列表发生变化为止。
 	sig="ports:$(lan_ports | sort | tr '\n' ',')
+sched:$(cat "$RUNDIR/schedule.active" 2>/dev/null)
+hsched:$(cat "$RUNDIR/hsched_map" 2>/dev/null | tr '\n' ';')
 $(cat "$SNAP")"
 	if [ "$sig" != "$(cat "$SIGF" 2>/dev/null)" ]; then
 		printf '%s' "$sig" > "$SIGF"
@@ -520,8 +778,14 @@ $(cat "$SNAP")"
 do_apply() {
 	nft_init
 	restore_bans
+	apply_schedule
+	hsched_map
 	build_host_list > "$SNAP"
-	printf 'ports:%s\n%s' "$(lan_ports | sort | tr '\n' ',')" "$(cat "$SNAP")" > "$SIGF"
+	printf 'ports:%s\nsched:%s\nhsched:%s\n%s' \
+		"$(lan_ports | sort | tr '\n' ',')" \
+		"$(cat "$RUNDIR/schedule.active" 2>/dev/null)" \
+		"$(cat "$RUNDIR/hsched_map" 2>/dev/null | tr '\n' ';')" \
+		"$(cat "$SNAP")" > "$SIGF"
 	rebuild_hosts
 	sync_stats
 	write_live

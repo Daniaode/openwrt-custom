@@ -1,0 +1,20 @@
+#!/bin/sh
+# Make sure vmtoolsd is enabled and started on the first boot after flashing.
+#
+# Background, stated accurately: during v24 verification a VM booted from a
+# streamOptimized .vmdk copy of the image never brought up vmtoolsd, so ESXi
+# reported no IP and guest operations failed. The image itself was fine --
+# /etc/rc.d/S10vmtoolsd is present and the binary runs under chroot -- the
+# problem was that the official .vmdk does not survive a straight
+# qemu-img conversion to streamOptimized. Booting the same build from
+# .img.gz -> raw -> streamOptimized works.
+#
+# This hook is therefore not a fix for that failure. It is kept as a cheap
+# safety net: after an upgrade the overlay may carry an old /etc/rc.d state,
+# and re-creating the link and starting the daemon costs nothing and makes the
+# agent available immediately rather than at the next reboot.
+[ -n "$IPKG_INSTROOT" ] && exit 0
+[ -x /bin/vmtoolsd ] || exit 0
+ln -sf ../init.d/vmtoolsd /etc/rc.d/S10vmtoolsd
+/etc/init.d/vmtoolsd start >/dev/null 2>&1
+exit 0

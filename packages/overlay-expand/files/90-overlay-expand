@@ -1,0 +1,9 @@
+#!/bin/sh
+# Run provisioning once at first boot so a large disk is usable immediately,
+# rather than waiting for the next reboot after the package is installed.
+[ -n "$IPKG_INSTROOT" ] && exit 0
+[ -x /usr/sbin/overlay-expand ] || exit 0
+[ "$(uci -q get overlay.settings.enabled)" = "0" ] && exit 0
+/usr/sbin/overlay-expand provision >/dev/null 2>&1
+/usr/sbin/overlay-expand mount >/dev/null 2>&1
+exit 0
