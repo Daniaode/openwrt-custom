@@ -745,6 +745,9 @@ write_live() {
 			"$ts" "$(cfg settings.total_down)" "$(cfg settings.total_up)"
 		printf '"up_perip":true,"wan":"%s",' "$(wan_dev)"
 		if mwan3_active; then printf '"mwan3":true,'; else printf '"mwan3":false,'; fi
+		# The UI needs the LAN prefix to drop addresses that belong to the WAN
+		# side: host hints cover every interface, not just br-lan.
+		printf '"lan_cidr":"%s",' "$(lan_cidr)"
 		printf '"hosts":'
 		json_hosts
 		printf '}\n'

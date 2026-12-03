@@ -4,6 +4,7 @@
 'require ui';
 'require dom';
 'require network';
+'require fs';
 
 var callStatus = rpc.declare({
 	object: 'luci.speedlimit',
@@ -182,9 +183,10 @@ return view.extend({
 		return Promise.all([
 			callStatus(), callGetConfig(), callScheduleList(),
 			L.resolveDefault(callDHCPLeases(), {}),
-			L.resolveDefault(network.getHostHints(), {})
+			L.resolveDefault(network.getHostHints(), {}),
+			L.resolveDefault(fs.read('/tmp/luci-client-history.json').then(JSON.parse), {})
 		]).then(function(r) {
-			return { status: r[0], cfg: r[1], schedules: r[2], leases: r[3], hints: r[4] };
+			return { status: r[0], cfg: r[1], schedules: r[2], leases: r[3], hints: r[4], history: r[5] };
 		});
 	},
 
@@ -197,6 +199,7 @@ return view.extend({
 		this.cfg = (data && data.cfg) || {};
 		this.leases = (data && data.leases) || {};
 		this.hints = (data && data.hints) || {};
+		this.history = (data && data.history) || {};
 		this.rates = {};
 		this.schedules = (data && data.schedules && data.schedules.rules) || [];
 		this.tab = 'hosts';
@@ -425,6 +428,61 @@ return view.extend({
 
 	buildClients: function() {
 		var byKey = {}, order = [], self = this;
+		var hints = (this.hints && (this.hints.hosts || this.hints)) || {};
+		var cidr = ((this.data && this.data.live) || {}).lan_cidr || '';
+
+		/* Only addresses that belong to the LAN may appear in this table.
+		   host hints cover every interface, so without this the WAN neighbour
+		   and the upstream IPv6 address show up as if they were clients. */
+		function inLan(ip) {
+			if (!cidr) return true;
+			var p = cidr.split('/');
+			var base = p[0].split('.').map(Number);
+			var bits = parseInt(p[1] || '24', 10);
+			var a = String(ip).split('.').map(Number);
+			if (a.length !== 4 || a.some(isNaN)) return false;
+			var toInt = function(x) {
+				return ((((x[0] << 24) >>> 0) + (x[1] << 16) + (x[2] << 8) + x[3]) >>> 0);
+			};
+			var mask = bits <= 0 ? 0 : ((0xFFFFFFFF << (32 - bits)) >>> 0);
+			return ((toInt(a) & mask) >>> 0) === ((toInt(base) & mask) >>> 0);
+		}
+
+		/* Link-local and loopback IPv6 are not client addresses. */
+		function good6(ip) {
+			var x = String(ip).toLowerCase();
+			return x.indexOf('fe80') !== 0 && x !== '::1' && x.indexOf('::') !== 0;
+		}
+
+		/* Devices that were seen recently but have no live lease (static IPv4,
+		   or the lease simply expired) keep their hostname in the client history
+		   the overview page also merges. Without this a host shows as its IP
+		   while the overview still calls it by name. */
+		var hist = this.history || {};
+		var histLeases = (Array.isArray(hist.dhcp_leases) ? hist.dhcp_leases : [])
+			.concat(Array.isArray(hist.dhcp6_leases) ? hist.dhcp6_leases : []);
+		var revDns = hist.reverse_dns || {};
+
+		function histName(mac, ip) {
+			if (!mac) return '';
+			var u = String(mac).toUpperCase();
+			for (var i = 0; i < histLeases.length; i++) {
+				var l = histLeases[i];
+				if (l && l.hostname && String(l.macaddr || '').toUpperCase() === u)
+					return l.hostname;
+			}
+			var rd = revDns[u + '@' + (ip || '')] || revDns[mac + '@' + (ip || '')];
+			return (rd && rd.hostname) ? rd.hostname : '';
+		}
+
+		function hintFor(mac) {
+			if (!mac || mac === '?') return null;
+			var u = String(mac).toUpperCase();
+			if (hints[u]) return hints[u];
+			var k = Object.keys(hints).filter(function(x) { return x.toUpperCase() === u; })[0];
+			return k ? hints[k] : null;
+		}
+
 		function key(mac, ip) {
 			if (mac && mac !== '?' && mac !== '00:00:00:00:00:00') return String(mac).toUpperCase();
 			return 'ip:' + (ip || '');
@@ -436,43 +494,64 @@ return view.extend({
 			}
 			return byKey[k];
 		}
+		function addV4(c, ip) {
+			if (!ip || !inLan(ip)) return;
+			if (c.ips.indexOf(ip) < 0) c.ips.push(ip);
+		}
+		function addV6(c, ip) {
+			ip = String(ip || '').replace(/\/\d+$/, '');
+			if (!ip || !good6(ip)) return;
+			if (c.ip6s.indexOf(ip) < 0) c.ip6s.push(ip);
+		}
 
-		/* hints: { MAC: { name, ipaddrs: [], ip6addrs: [] } } */
-		var hints = (this.hints && (this.hints.hosts || this.hints)) || {};
-		Object.keys(hints).forEach(function(mac) {
-			var h = hints[mac] || {}, c = ensure(key(mac), mac);
-			if (h.name) c.name = h.name;
-			(h.ipaddrs || []).forEach(function(ip) { if (ip && c.ips.indexOf(ip) < 0) c.ips.push(ip); });
-			(h.ip6addrs || []).forEach(function(ip) { if (ip && c.ip6s.indexOf(ip) < 0) c.ip6s.push(ip); });
-		});
-
-		/* DHCPv4 leases */
+		/* Rows come from DHCP leases and from our own host list (which is
+		   ARP/lease based and already LAN-scoped). Hints never create a row;
+		   they only fill in the name and extra addresses for a known MAC. */
 		((this.leases || {}).dhcp_leases || []).forEach(function(l) {
+			if (!inLan(l.ipaddr)) return;
 			var c = ensure(key(l.macaddr, l.ipaddr), l.macaddr);
 			if (l.hostname && !c.name) c.name = l.hostname;
-			if (l.ipaddr && c.ips.indexOf(l.ipaddr) < 0) c.ips.push(l.ipaddr);
+			addV4(c, l.ipaddr);
 		});
 
-		/* DHCPv6 leases (may be keyed by DUID when the MAC is unknown) */
 		((this.leases || {}).dhcp6_leases || []).forEach(function(l) {
+			var h = hintFor(l.macaddr);
+			/* A DHCPv6 lease without a MAC and without an LAN-side address is
+			   not necessarily a LAN client; only accept it when its address is
+			   link-local-free and either the MAC is known or the hint exists. */
+			var as = (l.ip6addrs || (l.ip6addr ? [ l.ip6addr ] : [])).filter(good6);
+			if (!as.length) return;
+			if (!l.macaddr && !h) return;
 			var c = ensure(key(l.macaddr, null), l.macaddr);
 			if (l.hostname && !c.name) c.name = l.hostname;
-			(l.ip6addrs || (l.ip6addr ? [ l.ip6addr ] : [])).forEach(function(a) {
-				a = String(a).replace(/\/\d+$/, '');
-				if (a && c.ip6s.indexOf(a) < 0) c.ip6s.push(a);
-			});
+			as.forEach(function(ip) { addV6(c, ip); });
 		});
 
-		/* our hosts: attach limits; add entries leases do not cover */
 		((this.data && this.data.live && this.data.live.hosts) || []).forEach(function(h) {
 			var c = byKey[key(h.mac, h.ip)] || byKey['ip:' + h.ip];
 			if (!c) c = ensure(key(h.mac, h.ip), h.mac);
 			c.host = h;
 			if (h.name && (!c.name || c.name === h.ip)) c.name = h.name;
-			if (h.ip && c.ips.indexOf(h.ip) < 0) c.ips.push(h.ip);
-			if (h.ip6) String(h.ip6).split(',').forEach(function(a) {
-				if (a && c.ip6s.indexOf(a) < 0) c.ip6s.push(a);
-			});
+			addV4(c, h.ip);
+			if (h.ip6) String(h.ip6).split(',').forEach(function(a) { addV6(c, a); });
+		});
+
+		/* Enrich with history (name) and hints (name + addresses), still
+		   without adding rows. Precedence matches the overview: live lease,
+		   then history, then hints, then the address itself. */
+		order.forEach(function(k) {
+			var c = byKey[k];
+			var placeholder = !c.name || c.name === (c.ips[0] || '') || c.name === c.mac;
+			if (placeholder) {
+				var hn = histName(c.mac, c.ips[0] || '');
+				if (hn) c.name = hn;
+			}
+			var h = hintFor(c.mac);
+			if (!h) return;
+			placeholder = !c.name || c.name === (c.ips[0] || '') || c.name === c.mac;
+			if (placeholder && h.name) c.name = h.name;
+			(h.ipaddrs || []).forEach(function(ip) { addV4(c, ip); });
+			(h.ip6addrs || []).forEach(function(ip) { addV6(c, ip); });
 		});
 
 		/* live rates / connections from luci.client-rates */
@@ -492,8 +571,6 @@ return view.extend({
 
 		var list = order.map(function(k) { return byKey[k]; });
 
-		/* Same ordering idea as the overview: most active host first, so the
-		   busy client is at the top instead of wherever the lease file put it. */
 		list.sort(function(a, b) {
 			var ra = (a.rateUp || 0) + (a.rateDown || 0);
 			var rb = (b.rateUp || 0) + (b.rateDown || 0);
