@@ -1,0 +1,80 @@
+#!/bin/sh /etc/rc.common
+# Keep IPv6 working end to end, on both the WAN and the LAN side.
+#
+# Two independent gaps make IPv6 unusable, and neither is fixed by a fresh
+# default value because both live in files sysupgrade preserves:
+#
+# A. WAN side, PPPoE. config_generate writes network.wan6.device from whatever
+#    wan used when the config was generated. Images ship wan as dhcp, so wan6
+#    is bound to the bare NIC (eth1). Switching wan to pppoe afterwards -- the
+#    normal path -- leaves wan6 on a device that carries no PPP session, so
+#    DHCPv6 never starts, mwan3's wan6 stays down, and the balanced policy
+#    resolves every ::/0 packet to `unreachable`.
+#
+# B. LAN side, every upgrade. /etc/uci-defaults/15_odhcpd (odhcpd.defaults)
+#    sets dhcp.lan.ra, dhcp.lan.dhcpv6 and dhcp.lan.ra_slaac only in the branch
+#    that runs when dhcp.odhcpd does not exist yet; when it does exist the
+#    script takes its migration branch and exits at line 87 without ever
+#    reaching those setters. network.lan.ip6assign comes from config_generate,
+#    which also does not re-run. So an upgraded router has a working WAN IPv6
+#    (once A is fixed) but advertises nothing to the LAN: clients never get a
+#    global address, which is exactly what "IPv6 does not work" looks like.
+#
+# Only absent keys are filled in. Anything the operator set -- including an
+# explicit 'disabled' -- is left untouched. Runs at S18, before network (S20).
+START=18
+
+fix_wan6() {
+	[ "$(uci -q get network.wan.proto)" = "pppoe" ] || return 0
+	uci -q get network.wan6 >/dev/null 2>&1 || return 0
+
+	dev=$(uci -q get network.wan6.device)
+	case "$dev" in
+		@wan) return 0 ;;
+		eth*|"")
+			uci -q set network.wan6.device="@wan"
+			uci -q commit network
+			logger -t fix-ipv6 "rebound wan6 from ${dev:-unset} to @wan (pppoe)"
+			;;
+		*) return 0 ;;
+	esac
+}
+
+fix_lan6() {
+	[ -e /proc/sys/net/ipv6 ] || return 0
+	uci -q get network.lan >/dev/null 2>&1 || return 0
+
+	local c6=0
+
+	# Prefix delegation size: without it lan never derives an address from the
+	# delegated prefix, so there is nothing to advertise.
+	if [ -z "$(uci -q get network.lan.ip6assign)" ]; then
+		uci -q set network.lan.ip6assign="60"
+		uci -q commit network
+		c6=1
+		logger -t fix-ipv6 "set network.lan.ip6assign=60"
+	fi
+
+	uci -q get dhcp.lan >/dev/null 2>&1 || return 0
+
+	if [ -z "$(uci -q get dhcp.lan.ra)" ]; then
+		uci -q set dhcp.lan.ra="server"
+		uci -q set dhcp.lan.dhcpv6="server"
+		[ -n "$(uci -q get dhcp.lan.ra_slaac)" ] || uci -q set dhcp.lan.ra_slaac="1"
+		uci -q commit dhcp
+		c6=1
+		logger -t fix-ipv6 "set dhcp.lan.ra/dhcpv6=server"
+	fi
+
+	# Only bounce odhcpd if it is already running. At S18 it has not started
+	# yet (it lives at S35), and starting it here would race network (S20):
+	# odhcpd would come up with no prefix to serve. Its own boot script picks
+	# up the config change we just wrote.
+	if [ "$c6" -eq 1 ] && pgrep -f /usr/sbin/odhcpd >/dev/null 2>&1; then
+		/etc/init.d/odhcpd restart >/dev/null 2>&1
+	fi
+	return 0
+}
+
+start() { fix_wan6; fix_lan6; }
+boot() { fix_wan6; fix_lan6; }

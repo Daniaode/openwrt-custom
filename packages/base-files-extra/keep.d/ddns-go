@@ -1,0 +1,5 @@
+# ddns-go stores its real settings (domains, credentials, IP source) in
+# /etc/ddns-go/config.yaml. The package declares no conffiles and ships no
+# keep.d, and /etc/config/ is kept wholesale only for the UCI shell, so an
+# upgrade used to drop every DDNS task while leaving the enable switch on.
+/etc/ddns-go/

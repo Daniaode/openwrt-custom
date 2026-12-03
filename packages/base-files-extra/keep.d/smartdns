@@ -1,0 +1,4 @@
+# smartdns keeps user rules in /etc/smartdns/ (custom.conf, conf.d, ip-set,
+# domain-set). address.conf and friends are package defaults, but the whole
+# directory is kept so operator rules survive an upgrade.
+/etc/smartdns/
