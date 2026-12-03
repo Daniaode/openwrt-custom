@@ -1,0 +1,13 @@
+#!/bin/sh
+# Give every flashed image its own static-asset version.
+#
+# LuCI builds the "?v=" suffix for /luci-static/*.js from the mtime of
+# /usr/lib/opkg/status (luci/runtime.uc). This image is built reproducibly, so
+# that mtime is pinned to the source date and is identical across releases;
+# the browser therefore sees the same asset URL after an upgrade and keeps the
+# old JavaScript cached (no Cache-Control is sent, so heuristic freshness
+# applies). Touching the file once on first boot gives each flash a distinct
+# version, so the new UI is actually loaded.
+[ -n "$IPKG_INSTROOT" ] && exit 0
+[ -f /usr/lib/opkg/status ] && touch /usr/lib/opkg/status 2>/dev/null
+exit 0
