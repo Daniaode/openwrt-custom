@@ -564,6 +564,7 @@ return view.extend({
 			});
 			c.rateUp = ready ? up : null;
 			c.rateDown = ready ? down : null;
+			c.online = (c.host && c.host.online === true) || ready;
 			c.conn = (c.mac && conns[c.mac.toUpperCase()] != null)
 				? +conns[c.mac.toUpperCase()]
 				: (c.host ? (+c.host.conn || 0) : 0);
@@ -616,7 +617,7 @@ return view.extend({
 				return E('option', { value: p, selected: (String(h.prio) === p) ? '' : null }, [ PRIO_LABEL[p] ]);
 			}));
 
-			var online = (h.online === true) || (c.rateDown != null);
+			var online = c.online;
 			var name = c.name || h.name || h.ip || '?';
 			var ipv4 = c.ips.length ? c.ips.join(', ') : '-';
 			var ipv6 = c.ip6s.length ? c.ip6s.join(', ') : '-';
