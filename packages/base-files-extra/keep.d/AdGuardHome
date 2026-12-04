@@ -1,0 +1,6 @@
+# The ruFeng AdGuardHome integration keeps its YAML outside /etc/config and
+# declares no conffiles, so an upgrade used to delete it: the service started
+# without a config and DNS filtering silently stopped. Keep both the file and
+# the work directory.
+/etc/AdGuardHome.yaml
+/etc/AdGuardHome/
