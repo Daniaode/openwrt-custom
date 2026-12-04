@@ -12,7 +12,9 @@
 #     survived the upgrade;
 #   * /etc/AdGuardHome is the workdir;
 #   * the sample config directory is removed;
-#   * the uci values point at the above and the service is enabled.
+#   * the uci values point at the above and the service is enabled;
+#   * DNS is redirected on IPv4 and IPv6, for UDP and TCP alike, and the
+#     admin/DNS ports stay closed on the WAN.
 [ -n "$IPKG_INSTROOT" ] && exit 0
 
 CFG=/etc/AdGuardHome.yaml
@@ -30,9 +32,37 @@ uci -q set AdGuardHome.AdGuardHome.configpath="$CFG"
 uci -q set AdGuardHome.AdGuardHome.workdir='/etc/AdGuardHome'
 uci -q set AdGuardHome.AdGuardHome.binpath='/usr/bin/AdGuardHome'
 uci -q set AdGuardHome.AdGuardHome.redirect='redirect'
+# Upstream hardcodes tcp_server=0, which leaves DNS over TCP unfiltered.
+uci -q set AdGuardHome.AdGuardHome.tcp_server='1'
 uci -q commit AdGuardHome
 
 mkdir -p /etc/AdGuardHome
+
+# Bind dual-stack. With only an IPv4 bind_hosts entry, IPv6 clients were
+# redirected to a port nothing was listening on, so DNS over IPv6 timed out.
+# "::" also accepts IPv4 as v4-mapped addresses while bindv6only is 0, which
+# is the OpenWrt default. The WAN rule below keeps the ports off the uplink.
+if [ -f "$CFG" ]; then
+	awk '
+		/^  bind_hosts:/ { print; print "    - \"::\""; skip = 1; next }
+		skip && /^    - / { next }
+		skip { skip = 0 }
+		{ print }
+	' "$CFG" > "$CFG.new" && mv "$CFG.new" "$CFG"
+	chmod 600 "$CFG"
+fi
+
+# The wan zone accepts input, so dual-stack listening would expose the web UI
+# and the DNS port on the uplink. Drop them explicitly.
+if ! uci -q show firewall | grep -q "Block-ADG-WAN"; then
+	sid="$(uci add firewall rule)"
+	uci -q set firewall."$sid".name='Block-ADG-WAN'
+	uci -q set firewall."$sid".src='wan'
+	uci -q set firewall."$sid".proto='tcp udp'
+	uci -q set firewall."$sid".dest_port='3000 5553'
+	uci -q set firewall."$sid".target='DROP'
+	uci -q commit firewall
+fi
 
 # The upstream package's sample config is not used by anything here.
 rm -rf /etc/adguardhome
