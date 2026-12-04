@@ -1,0 +1,43 @@
+#!/bin/sh
+# Unify AdGuardHome onto the ruFeng integration this firmware ships.
+#
+# Two integrations are installed: the ruFeng LuCI app (service, config at
+# /etc/AdGuardHome.yaml, workdir /etc/AdGuardHome) and the upstream binary
+# package (only /usr/bin/AdGuardHome plus a sample config in /etc/adguardhome).
+# The binary is required by the LuCI app, but its sample config is a second,
+# unrelated file that made it look like two different AdGuardHome setups.
+#
+# This keeps exactly one config and one service:
+#   * /etc/AdGuardHome.yaml is the only config, restored from whatever copy
+#     survived the upgrade;
+#   * /etc/AdGuardHome is the workdir;
+#   * the sample config directory is removed;
+#   * the uci values point at the above and the service is enabled.
+[ -n "$IPKG_INSTROOT" ] && exit 0
+
+CFG=/etc/AdGuardHome.yaml
+ALT=/etc/adguardhome/adguardhome.yaml
+
+# Restore the config if it is missing (this is what an upgrade broke).
+if [ ! -f "$CFG" ] && [ -f "$ALT" ]; then
+	cp -a "$ALT" "$CFG"
+	chmod 600 "$CFG"
+fi
+
+# One service, one location.
+uci -q set AdGuardHome.AdGuardHome.enabled='1'
+uci -q set AdGuardHome.AdGuardHome.configpath="$CFG"
+uci -q set AdGuardHome.AdGuardHome.workdir='/etc/AdGuardHome'
+uci -q set AdGuardHome.AdGuardHome.binpath='/usr/bin/AdGuardHome'
+uci -q set AdGuardHome.AdGuardHome.redirect='redirect'
+uci -q commit AdGuardHome
+
+mkdir -p /etc/AdGuardHome
+
+# The upstream package's sample config is not used by anything here.
+rm -rf /etc/adguardhome
+
+/etc/init.d/AdGuardHome enable >/dev/null 2>&1
+/etc/init.d/AdGuardHome restart >/dev/null 2>&1
+
+exit 0
