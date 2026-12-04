@@ -29,6 +29,17 @@
    - 写 `AdGuardHome.AdGuardHome.tcp_server=1`；
    - 因 wan zone `input=ACCEPT`，加 `Block-ADG-WAN`（wan → tcp/udp 3000,5553 DROP）。
 
+
+## 2026-12-05：ADG 已用自带更新器升到 v1.0.1
+
+- [ ] 重建镜像时把 `adguardhome` 包升到 1.0.1，或明确锁定版本。
+      现在二进制是 1.0.1，但 opkg 记录仍是 `adguardhome 0.107.79-1`，
+      任何人跑 `opkg upgrade` 都会把它降级回 0.107.79。
+- [ ] 1.0 把配置迁移到 `schema_version: 35`，旧 yaml 仍可被读取，但
+      `bind_hosts` / `tcp_server` 的持久化脚本需要在新版本上复测。
+- [ ] `93-adguardhome-unify` 的 awk 依赖 `^  bind_hosts:` 缩进；1.0 保持
+      两空格缩进，已验证可匹配。若 1.1 改缩进，脚本会静默不加双栈绑定。
+
 ## 验收标准
 
 | 路径 | 期望 |
