@@ -17,6 +17,7 @@ LEDE / OpenWrt 自用定制集合：自研 LuCI 应用 + 上游组件覆盖。�
 | `packages/luci-app-bridge/` | 透明网桥管理 |
 | `overrides/` | 对 feeds 内已有包的整文件覆盖 |
 | `docs/` | 背景结论与踩坑记录 |
+| `docs/release-todo.md` | **下次发版必须确认的改动**，发版前逐条勾掉 |
 
 ## 用法
 

@@ -8,6 +8,7 @@
 #   4. overlay       - /data provisioning on a large disk, no-op on 2G
 #   5. regression    - mwan3, Turbo ACC, passwall, vmware-tools still work
 #   6. upgrade       - flash over v23 keeping config, everything still on
+#   7. adg           - DNS redirect covers v4/v6 over both UDP and TCP
 #
 # Run on a freshly flashed VM with: sh verify-v24.sh <phase>
 set -u
@@ -194,6 +195,28 @@ phase_upgrade() {
 	echo "  镜像版本标记: ${ver:-未找到}"
 }
 
+phase_adg() {
+	echo "== 7. AdGuardHome 重定向 =="
+	chk "ADG 在跑" "pidof AdGuardHome"
+	chk "init 为 LAN-only 版本" "grep -q lan_devs /etc/init.d/AdGuardHome"
+	chk "tcp_server=1" "[ \"\$(uci -q get AdGuardHome.AdGuardHome.tcp_server)\" = \"1\" ]"
+	chk "v4 TCP 53 重定向" "iptables -t nat -S PREROUTING 2>/dev/null | grep -- '--dport 53' | grep -q -- '-p tcp'"
+	chk "v4 UDP 53 重定向" "iptables -t nat -S PREROUTING 2>/dev/null | grep -- '--dport 53' | grep -q -- '-p udp'"
+	chk "v6 TCP 53 重定向" "ip6tables -t nat -S PREROUTING 2>/dev/null | grep -- '--dport 53' | grep -q -- '-p tcp'"
+	chk "v6 UDP 53 重定向" "ip6tables -t nat -S PREROUTING 2>/dev/null | grep -- '--dport 53' | grep -q -- '-p udp'"
+	chk "ADG 双栈监听 5553" "netstat -ln 2>/dev/null | grep -q ':::5553'"
+	chk "WAN 侧 ADG 端口已封" "nft list ruleset 2>/dev/null | grep -q 'Block-ADG-WAN'"
+	# 127.0.0.1:53 是 dnsmasq，不是 ADG，别拿它当过滤证据；功能验证见 docs/release-todo.md
+	wan6=$(ip -6 -o addr show 2>/dev/null | awk '/scope global/ && $2 !~ /^br-/ {print $4}' | cut -d/ -f1 | cut -d: -f1-4 | head -1)
+	if [ -n "$wan6" ]; then
+		if ip6tables -t nat -S PREROUTING 2>/dev/null | grep -- '--dport 53' | grep -q "$wan6"; then
+			bad "v6 规则仍含 WAN 前缀 $wan6"
+		else
+			ok "v6 规则不含 WAN 前缀 $wan6"
+		fi
+	fi
+}
+
 case "$PHASE" in
 	1|boot)       phase_boot ;;
 	2|zh)         phase_zh ;;
@@ -201,8 +224,9 @@ case "$PHASE" in
 	4|overlay)    phase_overlay ;;
 	5|regression) phase_regression ;;
 	6|upgrade)    phase_upgrade ;;
-	all)          phase_boot; echo; phase_zh; echo; phase_speedlimit; echo; phase_overlay; echo; phase_regression; echo; phase_upgrade ;;
-	*) echo "usage: $0 {1..6|all}" >&2; exit 1 ;;
+	7|adg)        phase_adg ;;
+	all)          phase_boot; echo; phase_zh; echo; phase_speedlimit; echo; phase_overlay; echo; phase_regression; echo; phase_upgrade; echo; phase_adg ;;
+	*) echo "usage: $0 {1..7|all}" >&2; exit 1 ;;
 esac
 
 echo ""
