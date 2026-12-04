@@ -47,4 +47,9 @@ copy "$SRC/mwan3/etc/init.d/mwan3" \
 copy "$SRC/open-vm-tools/etc/vmware-tools/tools.conf" \
      "$TOPDIR/feeds/packages/utils/open-vm-tools/files/tools.conf"
 
+# luci-app-adguardhome (ruFeng): honour a uci tcp_server switch. Upstream
+# hardcodes tcp_server=0, so DNS over TCP bypassed AdGuardHome entirely.
+copy "$SRC/adguardhome/etc/init.d/AdGuardHome" \
+     "$TOPDIR/package/luci-app-adguardhome-rufeng/root/etc/init.d/AdGuardHome"
+
 echo "overrides applied"
