@@ -56,6 +56,47 @@ stop_forward_dnsmasq()
 	/etc/init.d/dnsmasq restart
 }
 
+lan_devs()
+{
+	# Intercept only on the LAN side. Upstream enumerated every address on
+	# the box, so the uplink's delegated IPv6 prefix ended up in the rules
+	# and stayed there after the prefix changed.
+	local nets="" devs="" d n
+	_get_lan_net() {
+		[ "$(config_get "$1" name)" = "lan" ] || return 0
+		config_get nets "$1" network
+	}
+	config_load firewall
+	config_foreach _get_lan_net zone
+	for n in $nets; do
+		d="$(uci -q get network.$n.device)"
+		[ -n "$d" ] || d="$(uci -q get network.$n.ifname)"
+		case "$d" in
+			""|@*) continue ;;
+		esac
+		case " $devs " in
+			*" $d "*) ;;
+			*) devs="$devs $d" ;;
+		esac
+	done
+	[ -n "$devs" ] || devs="br-lan"
+	echo "$devs"
+}
+
+flush_rules()
+{
+	# Drop every redirect this service owns, whatever address it was built
+	# from. Without this a changed IPv6 prefix or port leaves dead rules.
+	local port="$1" fam cmd rule
+	[ -n "$port" ] || return 0
+	for fam in 4 6; do
+		if [ "$fam" = 4 ]; then cmd=iptables; else cmd=ip6tables; fi
+		$cmd -t nat -S PREROUTING 2>/dev/null | grep -- "--dport 53" | grep -- "--to-ports $port" | while read -r rule; do
+			$cmd -t nat -D PREROUTING ${rule#-A PREROUTING } >/dev/null 2>&1
+		done
+	done
+}
+
 set_iptable()
 {
 	local ipv6_server=$1
@@ -69,28 +110,34 @@ set_iptable()
 	commit firewall
 EOF
 
-	IPS="`ifconfig | grep "inet addr" | grep -v ":127" | grep "Bcast" | awk '{print $2}' | awk -F : '{print $2}'`"
-	for IP in $IPS
-	do
-		if [ "$tcp_server" == "1" ]; then
-			iptables -t nat -A PREROUTING -p tcp -d $IP --dport 53 -j REDIRECT --to-ports $AdGuardHome_PORT >/dev/null 2>&1
-		fi
-		iptables -t nat -A PREROUTING -p udp -d $IP --dport 53 -j REDIRECT --to-ports $AdGuardHome_PORT >/dev/null 2>&1
+	flush_rules "$AdGuardHome_PORT"
+
+	local dev IPS IP
+	for dev in $(lan_devs); do
+		IPS="$(ip -4 -o addr show dev "$dev" 2>/dev/null | awk '{print $4}' | cut -d/ -f1)"
+		for IP in $IPS; do
+			[ -n "$IP" ] || continue
+			if [ "$tcp_server" == "1" ]; then
+				iptables -t nat -A PREROUTING -p tcp -d $IP --dport 53 -j REDIRECT --to-ports $AdGuardHome_PORT >/dev/null 2>&1
+			fi
+			iptables -t nat -A PREROUTING -p udp -d $IP --dport 53 -j REDIRECT --to-ports $AdGuardHome_PORT >/dev/null 2>&1
+		done
 	done
 
 	if [ "$ipv6_server" == 0 ]; then
 		return
 	fi
 
-	IPS="`ifconfig | grep "inet6 addr" | grep -v " fe80::" | grep -v " ::1" | grep "Global" | awk '{print $3}'`"
-	for IP in $IPS
-	do
-		if [ "$tcp_server" == "1" ]; then
-			ip6tables -t nat -A PREROUTING -p tcp -d $IP --dport 53 -j REDIRECT --to-ports $AdGuardHome_PORT >/dev/null 2>&1
-		fi
-		ip6tables -t nat -A PREROUTING -p udp -d $IP --dport 53 -j REDIRECT --to-ports $AdGuardHome_PORT >/dev/null 2>&1
+	for dev in $(lan_devs); do
+		IPS="$(ip -6 -o addr show dev "$dev" 2>/dev/null | awk '/scope global/ {print $4}')"
+		for IP in $IPS; do
+			[ -n "$IP" ] || continue
+			if [ "$tcp_server" == "1" ]; then
+				ip6tables -t nat -A PREROUTING -p tcp -d $IP --dport 53 -j REDIRECT --to-ports $AdGuardHome_PORT >/dev/null 2>&1
+			fi
+			ip6tables -t nat -A PREROUTING -p udp -d $IP --dport 53 -j REDIRECT --to-ports $AdGuardHome_PORT >/dev/null 2>&1
+		done
 	done
-
 }
 
 clear_iptable()
@@ -101,24 +148,8 @@ clear_iptable()
 EOF
 	local OLD_PORT="$1"
 	local ipv6_server=$2
-	IPS="`ifconfig | grep "inet addr" | grep -v ":127" | grep "Bcast" | awk '{print $2}' | awk -F : '{print $2}'`"
-	for IP in $IPS
-	do
-		iptables -t nat -D PREROUTING -p udp -d $IP --dport 53 -j REDIRECT --to-ports $OLD_PORT >/dev/null 2>&1
-		iptables -t nat -D PREROUTING -p tcp -d $IP --dport 53 -j REDIRECT --to-ports $OLD_PORT >/dev/null 2>&1
-	done
-
-	if [ "$ipv6_server" == 0 ]; then
-		return
-	fi
-	echo "warn ip6tables nat mod is needed"
-	IPS="`ifconfig | grep "inet6 addr" | grep -v " fe80::" | grep -v " ::1" | grep "Global" | awk '{print $3}'`"
-	for IP in $IPS
-	do
-		ip6tables -t nat -D PREROUTING -p udp -d $IP --dport 53 -j REDIRECT --to-ports $OLD_PORT >/dev/null 2>&1
-		ip6tables -t nat -D PREROUTING -p tcp -d $IP --dport 53 -j REDIRECT --to-ports $OLD_PORT >/dev/null 2>&1
-	done
-
+	flush_rules "$OLD_PORT"
+	[ "$ipv6_server" == 0 ] && return
 }
 
 service_triggers() {
