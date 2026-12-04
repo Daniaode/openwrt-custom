@@ -32,6 +32,13 @@ copy() {
 		echo "missing source: $src" >&2
 		return 1
 	fi
+	# Only touch the destination when the content differs. Re-running this
+	# script must not bump mtimes: doing so invalidated the kernel's build
+	# stamps and turned every sync into a full kernel rebuild.
+	if [ -f "$dst" ] && cmp -s "$src" "$dst"; then
+		echo "unchanged $(basename "$dst")"
+		return 0
+	fi
 	mkdir -p "$(dirname "$dst")"
 	cp -f "$src" "$dst"
 	echo "installed $(basename "$dst")"
@@ -46,6 +53,13 @@ copy "$SRC/mwan3/etc/init.d/mwan3" \
 # 5 MB debug files into tmpfs.
 copy "$SRC/open-vm-tools/etc/vmware-tools/tools.conf" \
      "$TOPDIR/feeds/packages/utils/open-vm-tools/files/tools.conf"
+
+# x86 target defaults: drop what this box cannot use.
+#   amd64-microcode  - the router is Intel (intel-microcode is kept)
+#   kmod-drm-amdgpu  - no AMD GPU; also pulls amdgpu-firmware
+#   sound stack      - a router has no audio role
+copy "$SRC/x86/Makefile" \
+     "$TOPDIR/target/linux/x86/Makefile"
 
 # luci-app-adguardhome (ruFeng): honour a uci tcp_server switch. Upstream
 # hardcodes tcp_server=0, so DNS over TCP bypassed AdGuardHome entirely.

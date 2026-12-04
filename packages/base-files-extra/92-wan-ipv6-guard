@@ -1,0 +1,37 @@
+#!/bin/sh
+# WAN 为 IPv4 静态且没有 IPv6 地址/前缀时，关闭该接口的 IPv6 与 wan6 客户端。
+# 否则 netifd 会拉起 odhcp6c（wan6, dhcpv6），在没有 IPv6 上游的链路上反复刷
+# "Failed to send RS/SOLICIT (Network unreachable)"，并让 mwan3rtmon 报
+# "ipv6 not enabled on system"。
+# 只在确实是 IPv4-only 静态配置时生效；用户配置了任何 IPv6 参数就不动。可重复执行。
+
+[ -n "$IPKG_INSTROOT" ] && exit 0
+
+proto=$(uci -q get network.wan.proto)
+[ "$proto" = "static" ] || exit 0
+
+# 已配置 IPv6 地址或前缀就别动
+[ -n "$(uci -q get network.wan.ip6addr)" ] && exit 0
+[ -n "$(uci -q get network.wan.ip6prefix)" ] && exit 0
+[ -n "$(uci -q get network.wan.ip6assign)" ] && exit 0
+[ -n "$(uci -q get network.wan6.ip6addr)" ] && exit 0
+
+changed=0
+
+if [ "$(uci -q get network.wan.ipv6)" != "0" ]; then
+	uci -q set network.wan.ipv6='0'
+	changed=1
+fi
+
+if uci -q get network.wan6 >/dev/null 2>&1; then
+	if [ "$(uci -q get network.wan6.disabled)" != "1" ]; then
+		uci -q set network.wan6.disabled='1'
+		changed=1
+	fi
+fi
+
+if [ "$changed" = "1" ]; then
+	uci -q commit network
+	logger -t wan-ipv6-guard "WAN 为 IPv4-only 静态，已关闭 IPv6 与 wan6（消除 odhcp6c 刷屏）；需要 IPv6 时删除 wan6 的 disabled 即可"
+fi
+exit 0

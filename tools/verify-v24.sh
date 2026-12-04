@@ -217,6 +217,83 @@ phase_adg() {
 	fi
 }
 
+phase_load() {
+	echo "== 8. 转发负载（本版重点）=="
+
+	# cryptodev: engine must be gone and the module must never load.
+	chk "cryptodev 未加载" "! lsmod 2>/dev/null | grep -q '^cryptodev'"
+	chk "/dev/crypto 不存在" "[ ! -e /dev/crypto ]"
+	chk "无 cryptodev 自启项" "! ls /etc/modules.d/ 2>/dev/null | grep -q cryptodev"
+	chk "devcrypto 引擎配置不存在" "[ ! -f /etc/ssl/modules.cnf.d/devcrypto.cnf ]"
+
+	# Fork rate: the whole point of this release. <30/s is healthy; the old
+	# firmware sat at 210-250/s under this same idle load.
+	b=$(awk '/^processes/{print $2}' /proc/stat)
+	sleep 5
+	a=$(awk '/^processes/{print $2}' /proc/stat)
+	r=$(( (a - b) / 5 ))
+	[ "$r" -lt 30 ] && ok "fork 率 ${r}/s (<30)" || bad "fork 率 ${r}/s (>=30)"
+
+	if [ -d /sys/kernel/debug/tracing ]; then
+		cd /sys/kernel/debug/tracing
+		echo 1 > events/module/module_request/enable 2>/dev/null
+		echo 0 > tracing_on; : > trace; echo 1 > tracing_on
+		sleep 10
+		echo 0 > tracing_on
+		m=$(grep -c "module_request:" trace 2>/dev/null)
+		echo 0 > events/module/module_request/enable 2>/dev/null
+		[ "$m" -eq 0 ] && ok "10s 内 crypto module_request 0" || bad "10s 内 module_request $m 次"
+		cd /
+	fi
+
+	# speedlimit: new hot path (single awk per stage, tc -batch).
+	chk "speedlimit 已启用" "/etc/init.d/speedlimit enabled"
+	chk "speedlimit 默认 3s" "[ \"\$(uci -q get speedlimit.settings.interval)\" = \"3\" ]"
+	chk "awk 引擎已安装" "[ -f /usr/lib/speedlimit/hosts.awk ] && [ -f /usr/lib/speedlimit/tcgen.awk ]"
+	chk "tc 批量文件已生成" "[ -f /tmp/speedlimit/tc.batch ]"
+	if [ -s /tmp/speedlimit/hosts.txt ]; then
+		chk "每主机类存在" "[ \"\$(tc class show dev \$(uci -q get speedlimit.settings.lan 2>/dev/null || echo br-lan) 2>/dev/null | grep -c 'class htb')\" -ge 3 ]"
+	else
+		ok "LAN 无主机，跳过每主机类检查"
+	fi
+	chk "live.json 合法" "/usr/sbin/speedlimit live | grep -q '\"hosts\":\['"
+	b=$(awk '/^processes/{print $2}' /proc/stat)
+	/usr/sbin/speedlimit sync >/dev/null 2>&1
+	a=$(awk '/^processes/{print $2}' /proc/stat)
+	r=$((a - b))
+	[ "$r" -le 70 ] && ok "单次 sync fork ${r} (<=70，旧版 1373)" || bad "单次 sync fork ${r} > 70"
+
+	# wrtbwmon must be gone entirely.
+	chk "wrtbwmon 未安装" "[ ! -x /etc/init.d/wrtbwmon ] && [ ! -f /usr/sbin/wrtbwmon ]"
+	chk "wrtbwmon 菜单已移除" "! ls /usr/share/luci/menu.d/ 2>/dev/null | grep -q wrtbwmon"
+
+	# mwan3: kept, but single-link and off by default.
+	chk "mwan3 未启用" "! /etc/init.d/mwan3 enabled"
+	chk "mwan3 无 mangle 规则" "[ \"\$(iptables -t mangle -S 2>/dev/null | grep -c mwan3)\" = \"0\" ]"
+	chk "mwan3 配置为单链路" "[ \"\$(uci -q show mwan3 | grep -c '=interface')\" = \"1\" ]"
+	chk "mwan3 无 wanb" "! uci -q show mwan3 | grep -q wanb"
+
+	# AdGuardHome version alignment: package and binary must agree, or the
+	# next `opkg upgrade` silently downgrades to 0.107.x.
+	chk "adguardhome 包为 1.0.1" "opkg list-installed adguardhome 2>/dev/null | grep -q '1\.0\.1'"
+	chk "ADG 二进制为 1.0.1" "[ \"\$(/usr/bin/AdGuardHome --version 2>/dev/null | grep -o 'v1\.0\.1' | head -1)\" = \"v1.0.1\" ]"
+	if [ -f /etc/AdGuardHome.yaml ]; then
+		chk "yaml schema 35" "grep -q 'schema_version: 35' /etc/AdGuardHome.yaml"
+	else
+		# 没配置过的机器上没有 yaml；用临时配置校验二进制能解析 v1.0.1 配置。
+		mkdir -p /tmp/adgchk
+		printf 'http:\n  address: 127.0.0.1:3999\ndns:\n  bind_hosts:\n    - "::"\n  port: 5554\n  upstream_dns:\n    - 223.5.5.5\nschema_version: 35\n' > /tmp/adgchk/AdGuardHome.yaml
+		chk "ADG 能解析 v1.0.1 配置" "/usr/bin/AdGuardHome -c /tmp/adgchk/AdGuardHome.yaml -w /tmp/adgchk --check-config"
+	fi
+	chk "保留 yaml 的 keep.d 在" "grep -q '/etc/AdGuardHome.yaml' /lib/upgrade/keep.d/AdGuardHome"
+
+	# TLS path that the removed engine used to sit on.
+	chk "https 出网正常" "[ \"\$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 https://www.baidu.com)\" = \"200\" ]"
+	chk "haproxy 在跑" "pidof haproxy"
+	chk "uhttpd 在跑" "pidof uhttpd"
+	chk "ttyd 在跑" "pidof ttyd"
+}
+
 case "$PHASE" in
 	1|boot)       phase_boot ;;
 	2|zh)         phase_zh ;;
@@ -225,8 +302,9 @@ case "$PHASE" in
 	5|regression) phase_regression ;;
 	6|upgrade)    phase_upgrade ;;
 	7|adg)        phase_adg ;;
-	all)          phase_boot; echo; phase_zh; echo; phase_speedlimit; echo; phase_overlay; echo; phase_regression; echo; phase_upgrade; echo; phase_adg ;;
-	*) echo "usage: $0 {1..7|all}" >&2; exit 1 ;;
+	8|load)       phase_load ;;
+	all)          phase_boot; echo; phase_zh; echo; phase_speedlimit; echo; phase_overlay; echo; phase_regression; echo; phase_upgrade; echo; phase_adg; echo; phase_load ;;
+	*) echo "usage: $0 {1..8|all}" >&2; exit 1 ;;
 esac
 
 echo ""

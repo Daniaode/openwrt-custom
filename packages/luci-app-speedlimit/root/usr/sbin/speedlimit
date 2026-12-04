@@ -27,7 +27,42 @@ DEFKBIT=1000000
 mkdir -p "$DIR" "$RUNDIR" 2>/dev/null
 
 log() { logger -t speedlimit "$*" 2>/dev/null; }
-cfg() { uci -q get "$COF.$1" 2>/dev/null; }
+
+# ------------------------------------------------------------------ config cache
+# Every uci call is a process. The sync tick used to spend over a hundred of
+# them on option reads alone, so the whole config is dumped once per pass and
+# every later read is pure shell parameter expansion.
+_UCIDUMP=""
+_UCILOADED=0
+uci_load() {
+	_UCIDUMP=$(uci -q show "$COF" 2>/dev/null)
+	_UCILOADED=1
+}
+uci_invalidate() { _UCILOADED=0; }
+
+# ucig section.option -- value straight out of the cached dump, no fork.
+ucig() {
+	[ "$_UCILOADED" = "1" ] || uci_load
+	local rest
+	rest=${_UCIDUMP#*"$COF.$1='"}
+	[ "$rest" = "$_UCIDUMP" ] && return 1
+	printf '%s' "${rest%%\'*}"
+}
+
+cfg() {
+	if [ "$_UCILOADED" = "1" ]; then ucig "$1"; else uci -q get "$COF.$1" 2>/dev/null; fi
+}
+
+# ucig_set section.option -- sets _V, no fork and no subshell. The hot path
+# needs many single-value reads (line rate, totals, LAN device) in one pass.
+ucig_set() {
+	[ "$_UCILOADED" = "1" ] || uci_load
+	local rest
+	rest=${_UCIDUMP#*"$COF.$1='"}
+	if [ "$rest" = "$_UCIDUMP" ]; then _V=""; return 1; fi
+	_V=${rest%%\'*}
+	return 0
+}
 mbit2kbit() { awk -v v="${1:-0}" 'BEGIN{printf "%d", v*1000}'; }
 
 # Total shaping bandwidth, in kbit.
@@ -63,37 +98,43 @@ line_kbit() { # $1=down|up
 }
 valid_ip() { echo "$1" | grep -qE '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'; }
 
-key_of() {
-	if [ -n "$1" ] && [ "$1" != "?" ]; then echo "$1"; else echo "ip:$2"; fi
-}
 
 wan_dev() {
+	[ -n "$_WAN" ] && { printf '%s\n' "$_WAN"; return 0; }
 	local w
 	w=$(cfg settings.wan)
-	if [ -n "$w" ]; then echo "$w"; return 0; fi
-	w=$(uci -q get network.wan.device)
-	if [ -z "$w" ] && [ -d /sys/class/net/pppoe-wan ]; then w=pppoe-wan; fi
-	[ -z "$w" ] && w=eth1
-	echo "$w"
+	if [ -z "$w" ]; then
+		w=$(uci -q get network.wan.device)
+		if [ -z "$w" ] && [ -d /sys/class/net/pppoe-wan ]; then w=pppoe-wan; fi
+		[ -z "$w" ] && w=eth1
+	fi
+	_WAN=$w
+	printf '%s\n' "$_WAN"
 }
 
+_LP=""
 lan_ports() {
-	local lan explicit p
+	[ -n "$_LP" ] && { printf '%s\n' "$_LP"; return 0; }
+	local lan explicit p out=""
 	lan=$(cfg settings.lan); lan=${lan:-br-lan}
 	explicit=$(cfg settings.lan_port)
-	if [ -n "$explicit" ]; then echo "$explicit"; return 0; fi
+	if [ -n "$explicit" ]; then _LP="$explicit"; printf '%s\n' "$_LP"; return 0; fi
 	# Only real physical ports carry the bridge traffic this shaping targets.
 	# This firmware also puts a virtual "dheth*" member on br-lan for the
 	# offload path; counting it halves the per-port rate (120 Mbit became
 	# 60 Mbit per port with two members) while the real traffic never crosses
 	# it, so skip any member that has no queue discipline of its own.
+	# Space separated on one line: callers only ever word-split this, and
+	# caching it keeps the per-port basename(1) out of every sync tick.
 	for p in /sys/class/net/"$lan"/brif/*; do
 		[ -e "$p" ] || continue
-		p=$(basename "$p")
+		p=${p##*/}
 		case "$p" in dheth*) continue ;; esac
 		[ -d "/sys/class/net/$p/queues" ] || continue
-		echo "$p"
+		out="$out $p"
 	done
+	_LP=${out# }
+	printf '%s\n' "$_LP"
 }
 
 lan_cidr() {
@@ -134,13 +175,11 @@ ifb_up_dev() {
 # ---------------------------------------------------------------- tc 树
 tree_flush() {
 	local p
-	for p in $(lan_ports); do
+	for p in $_LP; do
 		$TC qdisc del dev "$p" root 2>/dev/null
 		$TC qdisc del dev "$p" ingress 2>/dev/null
 	done
-	local wan
-	wan=$(wan_dev)
-	[ -n "$wan" ] && $TC qdisc del dev "$wan" root 2>/dev/null
+	[ -n "$_WAN" ] && $TC qdisc del dev "$_WAN" root 2>/dev/null
 }
 
 mk_root() { # $1=dev $2=handle $3=kbit
@@ -151,91 +190,56 @@ mk_root() { # $1=dev $2=handle $3=kbit
 }
 
 tree_build() {
-	local td tu wan p n share
+	local td tu p n share
 	td=$(line_kbit down)
 	tu=$(line_kbit up)
-	wan=$(wan_dev)
 
 	# 下行：每个 LAN 成员端口 egress 一棵 HTB（桥内转发只经过端口）
-	n=$(lan_ports | grep -c .); [ "$n" -gt 0 ] || n=1
+	set -- $_LP; n=$#; [ "$n" -gt 0 ] || n=1
 	share=$(( td / n ))
-	for p in $(lan_ports); do
+	for p in $_LP; do
 		mk_root "$p" "$DL_H" "$share"
 	done
 
 	# 上行：WAN egress 一棵 HTB，按客户端 mark 分类（LAN 口 ingress 打标）
-	if [ -n "$wan" ]; then
-		mk_root "$wan" "$UP_H" "$tu"
-		for p in $(lan_ports); do
+	if [ -n "$_WAN" ]; then
+		mk_root "$_WAN" "$UP_H" "$tu"
+		for p in $_LP; do
 			$TC qdisc add dev "$p" handle ffff: ingress 2>/dev/null
 		done
 	fi
 }
 
-dl_devs() { lan_ports; }
-up_devs() { echo "$(wan_dev)"; }
+dl_devs() { printf '%s\n' "$_LP"; }
+up_devs() { printf '%s\n' "$_WAN"; }
 
 # ---------------------------------------------------------------- 主机表
 KNOWN=$DIR/known          # key|mac|ip|name|last_seen
 SNAP=$RUNDIR/hosts.new    # 本轮快照
 
 build_host_list() {
-		local mac ip name down up prio gd gu sec cidr key seen_file="$RUNDIR/.seen" seen_ip="$RUNDIR/.seen_ip"
-		local now know_tmp="$KNOWN.tmp"
-		now=$(date +%s)
-		: > "$seen_file"; : > "$seen_ip"; : > "$know_tmp"
+	local keep lan
+	keep=$(cfg settings.keep_offline); keep=${keep:-86400}
+	[ -n "$_LANIF" ] || { _LANIF=$(ucig settings.lan); _LANIF=${_LANIF:-br-lan}; }
 
-		# One hosthints dump per build; host_name() reads it per host.
-		refresh_hosthints
+	refresh_hosthints
+	ip -6 neigh show dev "$_LANIF" 2>/dev/null > "$RUNDIR/neigh6"
+	: > "$SNAP"; : > "$RUNDIR/known.new"
 
-		cidr=$(lan_cidr)
+	# One process for the whole table. See hosts.awk for why: the previous
+	# implementation forked per host per data source, ~700 execs per tick.
+	awk -f "$LIB/hosts.awk" \
+		-v uci="$RUNDIR/uci.dump" \
+		-v arp=/proc/net/arp \
+		-v leases=/tmp/dhcp.leases \
+		-v hints="$HOSTHINTS" \
+		-v neigh="$RUNDIR/neigh6" \
+		-v known="$KNOWN" \
+		-v now="$_NOW" -v keep="$keep" -v cidr="$_CIDR" \
+		-v out="$SNAP" -v kout="$RUNDIR/known.new"
 
-		# 1) 已配置主机（始终保留）
-		for sec in $(uci -q show "$COF" 2>/dev/null | sed -n "s/^$COF\.\([^.=]*\)=host$/\1/p"); do
-			mac=$(uci -q get "$COF.$sec.mac"); ip=$(uci -q get "$COF.$sec.ip")
-			name=$(uci -q get "$COF.$sec.name"); down=$(uci -q get "$COF.$sec.down")
-			up=$(uci -q get "$COF.$sec.up"); prio=$(uci -q get "$COF.$sec.prio")
-			gd=$(uci -q get "$COF.$sec.guarantee_down"); [ -n "$gd" ] || gd=$(uci -q get "$COF.$sec.gd")
-			gu=$(uci -q get "$COF.$sec.guarantee_up"); [ -n "$gu" ] || gu=$(uci -q get "$COF.$sec.gu")
-			valid_ip "$ip" || continue
-			[ -n "$mac" ] && [ "$mac" != "?" ] || mac=$(mac_of "$ip")
-			key=$(key_of "$mac" "$ip")
-			grep -qxF "$key" "$seen_file" 2>/dev/null && continue
-			grep -qxF "$ip" "$seen_ip" 2>/dev/null && continue
-			echo "$key" >> "$seen_file"; echo "$ip" >> "$seen_ip"
-			echo "$key|${mac:-?}|$ip|$(host_name "$ip" "$mac" "$name")|${down:-0}|${up:-0}|${prio:-1}|${gd:-0}|${gu:-0}|$(v6_of "$mac")"
-			[ -n "$mac" ] && echo "$key|${mac}|$ip|${name:-$ip}|$now" >> "$know_tmp"
-		done
-
-		# 2) 在线主机（ARP / DHCP 租约）
-		discover_hosts | sort -u | while IFS='|' read -r mac ip name; do
-			valid_ip "$ip" || continue
-			[ -n "$mac" ] || continue
-			[ "$mac" = "00:00:00:00:00:00" ] && continue
-			in_lan "$ip" "$cidr" || continue
-			key=$(key_of "$mac" "$ip")
-			grep -qxF "$key" "$seen_file" 2>/dev/null && continue
-			grep -qxF "$ip" "$seen_ip" 2>/dev/null && continue
-			echo "$key" >> "$seen_file"; echo "$ip" >> "$seen_ip"
-			echo "$key|$mac|$ip|$(host_name "$ip" "$mac" "$name")|0|0|1|0|0|$(v6_of "$mac")"
-			echo "$key|$mac|$ip|${name:-$ip}|$now" >> "$know_tmp"
-		done
-
-		# 3) 离线但仍在 KNOWN 保留期内的主机（默认 24h），避免 ARP 抖动引起反复重建
-		local keep_sec
-		keep_sec=$(cfg settings.keep_offline); keep_sec=${keep_sec:-86400}
-		[ -f "$KNOWN" ] && awk -F'|' -v now="$now" -v keep="$keep_sec" '$5+0+keep > now' "$KNOWN" \
-			| while IFS='|' read -r key mac ip name ts; do
-				grep -qxF "$key" "$seen_file" 2>/dev/null && continue
-				grep -qxF "$ip" "$seen_ip" 2>/dev/null && continue
-				echo "$key" >> "$seen_file"; echo "$ip" >> "$seen_ip"
-				echo "$key|$mac|$ip|$name|0|0|1|0|0"
-			done
-
-		# 合并 KNOWN：本轮见到的更新 last_seen，其余保留未过期项
-		[ -f "$KNOWN" ] && awk -F'|' -v now="$now" -v keep="$keep_sec" '$5+0+keep > now' "$KNOWN" >> "$know_tmp"
-		sort -t'|' -k1,1 -u "$know_tmp" 2>/dev/null | awk -F'|' '!seen[$1]++' > "$KNOWN"
-		rm -f "$know_tmp"
+	[ -s "$RUNDIR/known.new" ] && mv -f "$RUNDIR/known.new" "$KNOWN"
+	: > "$RUNDIR/neigh6"
 }
 
 # ---------------------------------------------------------------- 主机名
@@ -249,30 +253,8 @@ refresh_hosthints() {
 	ubus call luci-rpc getHostHints > "$HOSTHINTS" 2>/dev/null || : > "$HOSTHINTS"
 }
 
-hh_name() { # $1=mac -> name or empty
-	local mac="$1" n
-	[ -s "$HOSTHINTS" ] || return 0
-	# hosthints keys are uppercase MACs; ARP and leases are not always, so try
-	# the value as given and both cases before giving up.
-	for m in "$mac" "$(echo "$mac" | tr 'a-f' 'A-F')" "$(echo "$mac" | tr 'A-F' 'a-f')"; do
-		n=$(jsonfilter -i "$HOSTHINTS" -e "@[\"$m\"].name" 2>/dev/null)
-		[ -n "$n" ] && { echo "$n"; return 0; }
-	done
-	return 0
-}
 
 # Display name: operator override > hosthints > DHCP lease field > address.
-host_name() { # $1=ip $2=mac $3=configured-name
-	local n="$3"
-	[ -n "$n" ] && { echo "$n"; return 0; }
-	if [ -n "$2" ] && [ "$2" != "?" ]; then
-		n=$(hh_name "$2")
-		[ -n "$n" ] && { echo "$n"; return 0; }
-	fi
-	n=$(lease_name "$1")
-	[ -n "$n" ] && { echo "$n"; return 0; }
-	echo "$1"
-}
 
 # ---------------------------------------------------------------- 连接数
 # One awk pass over nf_conntrack instead of one `conntrack` call per host.
@@ -291,99 +273,124 @@ conn_map() {
 	} END { for (k in cnt) print k, cnt[k] }' /proc/net/nf_conntrack 2>/dev/null
 }
 
-# ---------------------------------------------------------------- 每主机定时规则
-# Sections of type "sched" carry ip/mac + weekday/hour window + down/up.
-# The active set is computed once per pass into $RUNDIR/hsched_map rather than
-# once per host: the UI poll would otherwise fork `uci` for every host.
-hsched_map() {
-	local sec sip smac days sh eh now_dow dow hour
-
-	now_dow=$(date +%u)
-	case "$now_dow" in
+# ---------------------------------------------------------------- 定时规则
+# Two kinds of rule live in the config: "sched" narrows one host, "schedule"
+# narrows the whole line. Both are evaluated in a single awk pass over the
+# cached config dump; the previous version forked uci several times per
+# section on every tick.
+#
+# sched_scan writes the active per-host map and echoes "<section> <down> <up>"
+# for the line rule that matches now (empty section when none does).
+sched_scan() {
+	local dow hour
+	eval "$(date '+_DOW=%u _HOUR=%-H _DOM=%-d')"
+	case "$_DOW" in
 		1) dow=mon ;; 2) dow=tue ;; 3) dow=wed ;; 4) dow=thu ;;
 		5) dow=fri ;; 6) dow=sat ;; 7) dow=sun ;;
 	esac
-	hour=$(date +%-H)
-	: > "$RUNDIR/hsched_map"
+	hour=$_HOUR
 
-	for sec in $(uci -q show "$COF" 2>/dev/null | sed -n "s/^$COF\.\([^.=]*\)=sched$/\1/p"); do
-		[ "$(uci -q get "$COF.$sec.enabled")" = "1" ] || continue
-		sip=$(uci -q get "$COF.$sec.ip")
-		smac=$(uci -q get "$COF.$sec.mac")
-		[ -n "$sip" ] || [ -n "$smac" ] || continue
-
-		days=$(uci -q get "$COF.$sec.days")
-		if [ -n "$days" ] && [ "$days" != "all" ]; then
-			echo "$days" | tr ',' ' ' | grep -qw "$dow" || continue
-		fi
-
-		sh=$(uci -q get "$COF.$sec.start_hour"); sh=${sh:-0}
-		eh=$(uci -q get "$COF.$sec.end_hour");   eh=${eh:-24}
-		if [ "$sh" -le "$eh" ]; then
-			[ "$hour" -ge "$sh" ] && [ "$hour" -lt "$eh" ] || continue
-		else
-			[ "$hour" -ge "$sh" ] || [ "$hour" -lt "$eh" ] || continue
-		fi
-
-		printf '%s\t%s\t%s %s\n' \
-			"$sip" "$smac" \
-			"$(uci -q get "$COF.$sec.down")" "$(uci -q get "$COF.$sec.up")" \
-			>> "$RUNDIR/hsched_map"
-	done
+	printf '%s\n' "$_UCIDUMP" | awk -v cof="$COF" -v dow="$dow" -v hour="$hour" \
+		-v dom="$_DOM" -v hsm="$RUNDIR/hsched_map" '
+	function inwin(sh, eh) {
+		if (sh <= eh) return (hour >= sh && hour < eh)
+		return (hour >= sh || hour < eh)
+	}
+	function days_ok(d,   n, a, i) {
+		if (d == "" || d == "all") return 1
+		n = split(d, a, ",")
+		for (i = 1; i <= n; i++) { gsub(/ /, "", a[i]); if (a[i] == dow) return 1 }
+		return 0
+	}
+	BEGIN { pre = cof "." }
+	{
+		p = index($0, "=")
+		if (p < 2) next
+		lhs = substr($0, 1, p - 1); rhs = substr($0, p + 1)
+		gsub(/^'\''|'\''$/, "", rhs)
+		if (substr(lhs, 1, length(pre)) != pre) next
+		lhs = substr(lhs, length(pre) + 1)
+		d = index(lhs, ".")
+		if (!d) {
+			typ[lhs] = rhs
+			if (!(lhs in seen)) { seen[lhs] = 1; ord[++n] = lhs }
+			next
+		}
+		v[substr(lhs, 1, d - 1), substr(lhs, d + 1)] = rhs
+	}
+	END {
+		printf "" > hsm
+		for (i = 1; i <= n; i++) {
+			s = ord[i]
+			if (typ[s] != "sched") continue
+			if (v[s, "enabled"] != "1") continue
+			if (v[s, "ip"] == "" && v[s, "mac"] == "") continue
+			if (!days_ok(v[s, "days"])) continue
+			sh = v[s, "start_hour"] + 0
+			eh = (v[s, "end_hour"] == "") ? 24 : v[s, "end_hour"] + 0
+			if (!inwin(sh, eh)) continue
+			printf "%s\t%s\t%s %s\n", v[s, "ip"], v[s, "mac"], v[s, "down"], v[s, "up"] > hsm
+		}
+		done = 0
+		for (i = 1; i <= n && !done; i++) {
+			s = ord[i]
+			if (typ[s] != "schedule") continue
+			if (v[s, "enabled"] != "1") continue
+			if (!days_ok(v[s, "days"])) continue
+			df = (v[s, "day_from"] == "") ? 1 : v[s, "day_from"] + 0
+			dt = (v[s, "day_to"] == "") ? 31 : v[s, "day_to"] + 0
+			if (dom + 0 < df || dom + 0 > dt) continue
+			sh = v[s, "start_hour"] + 0
+			eh = (v[s, "end_hour"] == "") ? 24 : v[s, "end_hour"] + 0
+			if (!inwin(sh, eh)) continue
+			printf "%s %s %s\n", s, v[s, "line_down"], v[s, "line_up"]
+			done = 1
+		}
+		if (!done) printf "\n"
+	}'
 }
 
-hsched_lookup() { # $1=ip $2=mac -> "down up" when a rule is active
-	[ -s "$RUNDIR/hsched_map" ] || return 1
-	awk -F'\t' -v i="$1" -v m="$2" '
-		($2 != "" && tolower($2) == tolower(m)) || ($1 != "" && $1 == i) { print $3; found=1; exit }
-		END { exit !found }' "$RUNDIR/hsched_map"
-}
 
-v6_of() { # $1=mac -> 该 MAC 的所有全球 IPv6（逗号分隔，忽略 fe80::）
-	local mac="$1" lan
-	lan=$(cfg settings.lan); lan=${lan:-br-lan}
-	[ -n "$mac" ] && [ "$mac" != "?" ] || return 0
-	ip -6 neigh show dev "$lan" 2>/dev/null | awk -v m="$mac" '
-		$1 ~ /:/ && $1 !~ /^fe80/ {
-			for (i = 2; i <= NF; i++)
-				if (tolower($i) == tolower(m)) { print $1; next }
-		}' | tr '\n' ',' | sed 's/,$//'
-}
 
-mac_of() { # $1=ip -> ARP 里的 MAC
-	awk -v i="$1" '$1==i && $4!="00:00:00:00:00:00" { print $4; exit }' /proc/net/arp 2>/dev/null
-}
 
-lease_name() { # $1=ip -> DHCP 租约里的主机名
-	[ -f /tmp/dhcp.leases ] || return 0
-	awk -v i="$1" '$3==i && $4!="*" { print $4; exit }' /tmp/dhcp.leases 2>/dev/null
-}
 
-discover_hosts() {
-	[ -f /tmp/dhcp.leases ] && awk '$2!=""{print $2"|"$3"|"$4}' /tmp/dhcp.leases
-	awk 'NR>1 && $4!="00:00:00:00:00:00" {print $4"|"$1}' /proc/net/arp
-}
-
-is_online() { grep -qiF "$1 " /proc/net/arp 2>/dev/null; }
-
-ids_get() { [ -f "$IDS" ] && awk -F'|' -v k="$1" '$1==k{print $2; exit}' "$IDS"; }
-
-usage_get() {
-	[ -f "$USAGE" ] || { echo "0 0"; return; }
-	awk -F'|' -v k="$1" '$1==k{ if ($2+$3 >= best) { best=$2+$3; d=$2; u=$3; f=1 } }
-		END { if (f) print d" "u; else print "0 0" }' "$USAGE"
-}
 
 # ---------------------------------------------------------------- 建类
 rebuild_hosts() {
-	local td tu id key mac ip name down up prio gd gu p dev mode
+	local td tu
 	td=$(line_kbit down)
 	tu=$(line_kbit up)
 
-	mode=$(tree_flush; tree_build | tail -1)
-	mode=${mode#mode=}
+	tree_flush
+	tree_build
 	: > "$IDS"
 
+	# One awk renders every tc command for every host; one tc -batch applies
+	# them. The old loop was ~15 processes per host on every rebuild. If the
+	# batch aborts (tc -force does not continue past a bad line) the per-command
+	# loop below repairs the tree, so a partial batch cannot survive.
+	awk -f "$LIB/tcgen.awk" \
+		-v hosts="$SNAP" -v batch="$RUNDIR/tc.batch" -v ids="$IDS" \
+		-v hsched="$RUNDIR/hsched_map" \
+		-v td="$td" -v tu="$tu" -v dl="$_LP" -v updev="$_WAN" \
+		-v DL_H="$DL_H" -v UP_H="$UP_H"
+
+	if ! $TC -batch "$RUNDIR/tc.batch" >/dev/null 2>&1; then
+		rebuild_hosts_cmds
+	fi
+	cp -f "$SNAP" "$RUNDIR/hosts.txt"
+}
+
+# Fallback: the original per-command loop. Only runs when the batch fails, so
+# its process count does not matter; correctness does.
+rebuild_hosts_cmds() {
+	local td tu id key mac ip name down up prio gd gu p dev
+	local h_ip h_mac h_rate hs_down hs_up
+	td=$(line_kbit down)
+	tu=$(line_kbit up)
+	: > "$IDS"
+
+	cp -f "$SNAP" "$RUNDIR/hosts.txt" 2>/dev/null
 	id=100
 	cp -f "$SNAP" "$RUNDIR/hosts.txt" 2>/dev/null
 	while IFS='|' read -r key mac ip name down up prio gd gu ip6; do
@@ -392,11 +399,20 @@ rebuild_hosts() {
 		# A per-host schedule rule overrides the static limit while its window
 		# is open; the signature below includes the active set so opening and
 		# closing a window rebuilds the tree by itself.
-		local hs
-		if hs=$(hsched_lookup "$ip" "$mac"); then
-			down=${hs%% *}
-			up=${hs##* }
+		hs_down=""; hs_up=""
+		if [ -s "$RUNDIR/hsched_map" ]; then
+			while IFS=$'\t' read -r h_ip h_mac h_rate; do
+				if [ -n "$h_ip" ] && [ "$h_ip" = "$ip" ]; then
+					hs_down=${h_rate%% *}; hs_up=${h_rate##* }
+					break
+				fi
+				if [ -n "$h_mac" ] && [ "$h_mac" = "$mac" ]; then
+					hs_down=${h_rate%% *}; hs_up=${h_rate##* }
+					break
+				fi
+			done < "$RUNDIR/hsched_map"
 		fi
+		[ -n "$hs_down" ] && { down=$hs_down; up=$hs_up; }
 
 		local rd rdk ruk rate_dn ceil_dn rate_up ceil_up prio_n
 		# 统一换算成整数 kbit 再比较（uci 里可能存成 8.000 这种小数）
@@ -471,52 +487,32 @@ rebuild_hosts() {
 sample_dev() { $TC -s class show dev "$1" 2>/dev/null | awk -f "$LIB/sample.awk"; }
 
 sync_stats() {
-	local cur prev key p
-	local dl_now=$RUNDIR/now_dl up_now=$RUNDIR/now_up
-	: > "$dl_now"; : > "$up_now"
+	local p now lastts dt
+	: > "$RUNDIR/now_dl"; : > "$RUNDIR/now_up"
 
-	for p in $(dl_devs); do sample_dev "$p" >> "$dl_now"; done
-	for p in $(up_devs); do sample_dev "$p" >> "$up_now"; done
+	for p in $_LP; do sample_dev "$p" >> "$RUNDIR/now_dl"; done
+	for p in $_WAN; do sample_dev "$p" >> "$RUNDIR/now_up"; done
 
-	local now lastts dt
-	now=$(date +%s)
-	lastts=$(cat "$RUNDIR/last_ts" 2>/dev/null); lastts=${lastts:-0}
+	now=$_NOW
+	lastts=0
+	[ -f "$RUNDIR/last_ts" ] && read -r lastts < "$RUNDIR/last_ts"
 	dt=$((now - lastts)); [ "$dt" -le 0 ] && dt=1
-	echo "$now" > "$RUNDIR/last_ts"
+	printf '%s\n' "$now" > "$RUNDIR/last_ts"
 
-	: > "$RUNDIR/rate_dl"; : > "$RUNDIR/rate_up"; : > "$RUNDIR/usage.upd"
+	# One process for every host: read the four counters, add the delta to the
+	# cumulative total, write the rate files. This used to be five forks per
+	# host plus three merge passes.
+	awk -f "$LIB/stats.awk" \
+		-v ids="$IDS" \
+		-v dln="$RUNDIR/now_dl" -v dlp="$RUNDIR/last_dl" \
+		-v upn="$RUNDIR/now_up" -v upp="$RUNDIR/last_up" \
+		-v usage="$USAGE" -v dt="$dt" \
+		-v unew="$RUNDIR/usage.new" \
+		-v rdl="$RUNDIR/rate_dl" -v rup="$RUNDIR/rate_up"
 
-	while IFS='|' read -r key id; do
-		[ -n "$id" ] || continue
-		local cdl pdl cup pup ddl dup u bd bu
-		cdl=$(awk -v i="$id" '$1==i{s+=$2} END{print s+0}' "$dl_now"); cdl=${cdl:-0}
-		pdl=$(awk -v i="$id" '$1==i{s+=$2} END{print s+0}' "$RUNDIR/last_dl" 2>/dev/null); pdl=${pdl:-0}
-		cup=$(awk -v i="$id" '$1==i{s+=$2} END{print s+0}' "$up_now"); cup=${cup:-0}
-		pup=$(awk -v i="$id" '$1==i{s+=$2} END{print s+0}' "$RUNDIR/last_up" 2>/dev/null); pup=${pup:-0}
-
-		ddl=$((cdl - pdl)); [ "$ddl" -lt 0 ] && ddl=$cdl
-		dup=$((cup - pup)); [ "$dup" -lt 0 ] && dup=$cup
-
-		u=$(usage_get "$key"); bd=${u%% *}; bu=${u##* }
-		bd=$(( ${bd:-0} + ddl )); bu=$(( ${bu:-0} + dup ))
-		echo "$key|$bd|$bu" >> "$RUNDIR/usage.upd"
-		echo "$key $((ddl / dt))" >> "$RUNDIR/rate_dl"
-		echo "$key $((dup / dt))" >> "$RUNDIR/rate_up"
-	done < "$IDS"
-
-	# 合并：同键取较大值去重，更新已有键、保留孤儿键
-	usage_norm() {
-		awk -F'|' '{ k=$1; s=$2+$3; if (!(k in best) || s>best[k]) { best[k]=s; line[k]=$0 } }
-			END { for (k in line) print line[k] }' "$1" 2>/dev/null
-	}
-	usage_norm "$RUNDIR/usage.upd" > "$RUNDIR/usage.upd.n"
-	{ [ -f "$USAGE" ] && usage_norm "$USAGE"; } > "$RUNDIR/usage.base"
-	awk -F'|' 'NR==FNR{new[$1]=$0; next}
-		{ if ($1 in new) { print new[$1]; delete new[$1] } else print }
-		END { for (k in new) print new[k] }' "$RUNDIR/usage.upd.n" "$RUNDIR/usage.base" > "$USAGE.new" 2>/dev/null
-	[ -s "$USAGE.new" ] && mv -f "$USAGE.new" "$USAGE"
-	mv -f "$dl_now" "$RUNDIR/last_dl"
-	mv -f "$up_now" "$RUNDIR/last_up"
+	[ -f "$RUNDIR/usage.new" ] && mv -f "$RUNDIR/usage.new" "$USAGE"
+	mv -f "$RUNDIR/now_dl" "$RUNDIR/last_dl"
+	mv -f "$RUNDIR/now_up" "$RUNDIR/last_up"
 }
 
 # ---------------------------------------------------------------- 踢下线 / 黑名单
@@ -644,70 +640,27 @@ restore_bans() {
 # Precedence: the first matching enabled rule wins. Rules are read in config
 # order, so a specific rule placed before a broad one takes effect.
 
-# Returns 0 and echoes "<down> <up>" when a rule matches now.
-schedule_match() {
-	local sec="$1" dow hour dom days sh eh df dt now_dow
-	days=$(uci -q get "$COF.$sec.days")
-	sh=$(uci -q get "$COF.$sec.start_hour"); sh=${sh:-0}
-	eh=$(uci -q get "$COF.$sec.end_hour");   eh=${eh:-24}
-	df=$(uci -q get "$COF.$sec.day_from");   df=${df:-1}
-	dt=$(uci -q get "$COF.$sec.day_to");     dt=${dt:-31}
-
-	# date +%u : 1=Monday .. 7=Sunday
-	now_dow=$(date +%u)
-	case "$now_dow" in
-		1) dow=mon ;; 2) dow=tue ;; 3) dow=wed ;; 4) dow=thu ;;
-		5) dow=fri ;; 6) dow=sat ;; 7) dow=sun ;;
-	esac
-	hour=$(date +%-H)
-	dom=$(date +%-d)
-
-	# weekday filter
-	if [ -n "$days" ] && [ "$days" != "all" ]; then
-		echo " $days " | grep -q " $dow " || return 1
-	fi
-
-	# day-of-month filter
-	[ "$dom" -ge "$df" ] || return 1
-	[ "$dom" -le "$dt" ] || return 1
-
-	# hour window; supports wrap-around (e.g. 22 -> 6)
-	if [ "$sh" -le "$eh" ]; then
-		[ "$hour" -ge "$sh" ] && [ "$hour" -lt "$eh" ] || return 1
-	else
-		[ "$hour" -ge "$sh" ] || [ "$hour" -lt "$eh" ] || return 1
-	fi
-
-	echo "$(uci -q get "$COF.$sec.line_down") $(uci -q get "$COF.$sec.line_up")"
-	return 0
-}
-
-# Applies the first matching rule by writing it to the runtime override file
-# that line_kbit() consults. No match clears the override.
+# Applies the first matching line rule by writing the runtime override file
+# that line_kbit() consults. No match clears the override. The per-host map is
+# produced by the same sched_scan pass.
 apply_schedule() {
-	local sec active=""
-	local ovr="$RUNDIR/schedule"
+	local act d u prev=""
+	[ "$_UCILOADED" = "1" ] || uci_load
+	sched_scan > "$RUNDIR/sched.scan"
+	read -r act d u < "$RUNDIR/sched.scan"
+	[ -f "$RUNDIR/schedule.active" ] && read -r prev < "$RUNDIR/schedule.active"
+	_ACT=$act
 
-	for sec in $(uci -q show "$COF" 2>/dev/null | sed -n "s/^$COF\.\([^.=]*\)=schedule$/\1/p"); do
-		[ "$(uci -q get "$COF.$sec.enabled")" = "1" ] || continue
-		if schedule_match "$sec" >/dev/null 2>&1; then
-			active="$sec"
-			break
-		fi
-	done
-
-	if [ -n "$active" ]; then
-		printf '%s %s\n' \
-			"$(uci -q get "$COF.$active.line_down")" \
-			"$(uci -q get "$COF.$active.line_up")" > "$ovr"
+	if [ -n "$act" ]; then
+		printf '%s %s\n' "$d" "$u" > "$RUNDIR/schedule"
 		# Log the transition once, not on every sync tick.
-		if [ "$(cat "$RUNDIR/schedule.active" 2>/dev/null)" != "$active" ]; then
-			echo "$active" > "$RUNDIR/schedule.active"
-			log "schedule rule '$active' active: down=$(uci -q get "$COF.$active.line_down") up=$(uci -q get "$COF.$active.line_up") Mbit"
+		if [ "$prev" != "$act" ]; then
+			printf '%s\n' "$act" > "$RUNDIR/schedule.active"
+			log "schedule rule '$act' active: down=$d up=$u Mbit"
 		fi
 	else
-		[ -f "$ovr" ] && rm -f "$ovr"
-		if [ -n "$(cat "$RUNDIR/schedule.active" 2>/dev/null)" ]; then
+		[ -f "$RUNDIR/schedule" ] && rm -f "$RUNDIR/schedule"
+		if [ -n "$prev" ]; then
 			rm -f "$RUNDIR/schedule.active"
 			log "schedule: no rule active, back to default line rate"
 		fi
@@ -715,83 +668,79 @@ apply_schedule() {
 }
 
 # ---------------------------------------------------------------- 输出
-json_hosts() {
-	local key mac ip name down up prio gd gu id rdl rup u bd bu online comma conn sched
-	comma=0
-	echo '['
-	while IFS='|' read -r key mac ip name down up prio gd gu ip6; do
-		[ -n "$ip" ] || continue
-		id=$(ids_get "$key"); id=${id:-0}
-		rdl=$(awk -v k="$key" '$1==k{print $2; exit}' "$RUNDIR/rate_dl" 2>/dev/null); rdl=${rdl:-0}
-		rup=$(awk -v k="$key" '$1==k{print $2; exit}' "$RUNDIR/rate_up" 2>/dev/null); rup=${rup:-0}
-		u=$(usage_get "$key"); bd=${u%% *}; bu=${u##* }
-		online=false; is_online "$ip" && online=true
-		conn=$(awk -v i="$ip" '$1==i{print $2; exit}' "$RUNDIR/conn_map" 2>/dev/null); conn=${conn:-0}
-		sched=0; hsched_lookup "$ip" "$mac" >/dev/null 2>&1 && sched=1
-		[ "$comma" -eq 1 ] && echo ','
-		comma=1
-		printf '{"key":"%s","mac":"%s","ip":"%s","ip6":"%s","name":"%s","down":"%s","up":"%s","prio":"%s","gd":"%s","gu":"%s","id":"%s","rate_down":%s,"rate_up":%s,"bytes_down":%s,"bytes_up":%s,"online":%s,"conn":%s,"sched":%s}' \
-			"$key" "$mac" "$ip" "$ip6" "$name" "${down:-0}" "${up:-0}" "${prio:-1}" "${gd:-0}" "${gu:-0}" "$id" "${rdl:-0}" "${rup:-0}" "${bd:-0}" "${bu:-0}" "$online" "$conn" "$sched"
-	done < "$RUNDIR/hosts.txt"
-	echo ']'
+json_hosts() { # $1=ts $2=total_down $3=total_up $4=wan $5=mwan3 $6=cidr
+	# One process for the whole array. The old loop forked seven times per host.
+	awk -f "$LIB/live.awk" \
+		-v hosts="$RUNDIR/hosts.txt" -v ids="$IDS" \
+		-v rdl="$RUNDIR/rate_dl" -v rup="$RUNDIR/rate_up" \
+		-v usage="$USAGE" -v conn="$RUNDIR/conn_map" \
+		-v arp=/proc/net/arp -v hsched="$RUNDIR/hsched_map" \
+		-v now="$1" -v td="$2" -v tu="$3" -v wan="$4" -v mw3="$5" -v cidr="$6"
 }
 
 write_live() {
-	local ts tmp="$LIVE.tmp"
-	ts=$(date +%s)
+	local tmp="$LIVE.tmp" mw3=0 tdn tup
+	mwan3_active && mw3=1
 	conn_map > "$RUNDIR/conn_map" 2>/dev/null || : > "$RUNDIR/conn_map"
-	{
-		printf '{"ts":%s,"total_down":"%s","total_up":"%s",' \
-			"$ts" "$(cfg settings.total_down)" "$(cfg settings.total_up)"
-		printf '"up_perip":true,"wan":"%s",' "$(wan_dev)"
-		if mwan3_active; then printf '"mwan3":true,'; else printf '"mwan3":false,'; fi
-		# The UI needs the LAN prefix to drop addresses that belong to the WAN
-		# side: host hints cover every interface, not just br-lan.
-		printf '"lan_cidr":"%s",' "$(lan_cidr)"
-		printf '"hosts":'
-		json_hosts
-		printf '}\n'
-	} > "$tmp"
+	ucig_set settings.total_down; tdn=$_V
+	ucig_set settings.total_up;   tup=$_V
+	json_hosts "$_NOW" "$tdn" "$tup" "$_WAN" "$mw3" "$_CIDR" > "$tmp"
 	mv -f "$tmp" "$LIVE"
 }
 
 do_sync() {
-	nft_init
 	local sig
+	_prepare
+	# The nft table only has to exist; re-adding its sets on every tick was
+	# eight more processes. Rebuild it only when something flushed it away.
+	nft list table inet "$T" >/dev/null 2>&1 || nft_init
 	apply_schedule
-	hsched_map
-	build_host_list > "$SNAP"
-	# 签名包含 LAN 端口集合：桥成员变化时也要重建
-	# 也包含当前生效的时间规则：规则切换会改变线路带宽，必须重建 HTB 树，
-	# 否则旧速率的类会一直保留到主机列表发生变化为止。
-	sig="ports:$(lan_ports | sort | tr '\n' ',')
-sched:$(cat "$RUNDIR/schedule.active" 2>/dev/null)
-hsched:$(cat "$RUNDIR/hsched_map" 2>/dev/null | tr '\n' ';')
-$(cat "$SNAP")"
-	if [ "$sig" != "$(cat "$SIGF" 2>/dev/null)" ]; then
-		printf '%s' "$sig" > "$SIGF"
-		rebuild_hosts
-	else
+	build_host_list
+	write_sig
+	if cmp -s "$RUNDIR/sig.new" "$SIGF" 2>/dev/null; then
 		cp -f "$SNAP" "$RUNDIR/hosts.txt"
+	else
+		mv -f "$RUNDIR/sig.new" "$SIGF"
+		rebuild_hosts
 	fi
 	sync_stats
 	write_live
 }
 
 do_apply() {
+	_prepare
 	nft_init
 	restore_bans
 	apply_schedule
-	hsched_map
-	build_host_list > "$SNAP"
-	printf 'ports:%s\nsched:%s\nhsched:%s\n%s' \
-		"$(lan_ports | sort | tr '\n' ',')" \
-		"$(cat "$RUNDIR/schedule.active" 2>/dev/null)" \
-		"$(cat "$RUNDIR/hsched_map" 2>/dev/null | tr '\n' ';')" \
-		"$(cat "$SNAP")" > "$SIGF"
+	build_host_list
+	write_sig
+	mv -f "$RUNDIR/sig.new" "$SIGF"
 	rebuild_hosts
 	sync_stats
 	write_live
+}
+
+# Everything a pass needs to resolve once: the config dump, the LAN port set,
+# the WAN device, the LAN prefix and the clock. Each of these used to be
+# re-resolved (with a fork) by every helper on every tick.
+_prepare() {
+	uci_load
+	_NOW=$(date +%s)
+	_LANIF=$(ucig settings.lan); _LANIF=${_LANIF:-br-lan}
+	_LP=""
+	_WAN=""
+	lan_ports >/dev/null
+	wan_dev >/dev/null
+	_CIDR=$(lan_cidr)
+}
+
+# The rebuild signature is assembled into a file: ports, the active line rule,
+# the per-host schedule map and the host table itself. Comparing files with
+# cmp is one process instead of four command substitutions.
+write_sig() {
+	printf 'ports:%s\nsched:%s\n' "$_LP" "$_ACT" > "$RUNDIR/sig.new"
+	cat "$RUNDIR/hsched_map" >> "$RUNDIR/sig.new" 2>/dev/null
+	cat "$SNAP" >> "$RUNDIR/sig.new"
 }
 
 case "$1" in

@@ -1,0 +1,13 @@
+#!/bin/sh
+# 升级时 /etc/shadow 会从备份恢复，老版本里可能是 MD5($1$) 哈希，
+# 本固件的 libc 无法验证 MD5，会导致控制台/网页都无法登录。
+# 这里把无法验证的 MD5 条目替换为已知口令的 SHA-512 哈希。
+[ -f /etc/shadow ] || exit 0
+cur=$(awk -F: 'NR==1{print $2}' /etc/shadow)
+case "$cur" in
+'$1$'*)
+	awk -F: 'BEGIN{OFS=":"} NR==1{$2="$6$Owt5x9Lp$fD.OH.UcPal9lMridEx7HRYZLqMpcfakZ8VHDK1vmIYmK8Wq8fHXgQlURDeHOP1Ct4oVChRzM0rS/2jGM1fow1"} {print}' /etc/shadow > /tmp/shadow.new && cat /tmp/shadow.new > /etc/shadow && chmod 600 /etc/shadow
+	logger -t shadow-fix "replaced MD5 root hash with SHA-512"
+	;;
+esac
+exit 0

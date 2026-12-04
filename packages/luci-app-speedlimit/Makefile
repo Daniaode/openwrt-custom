@@ -15,7 +15,7 @@ define Package/luci-app-speedlimit/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] || {
 	chmod 755 /usr/sbin/speedlimit /etc/init.d/speedlimit /usr/libexec/rpcd/luci.speedlimit
-	chmod 644 /usr/lib/speedlimit/sample.awk
+	chmod 644 /usr/lib/speedlimit/*.awk
 	/etc/init.d/speedlimit enable
 	/etc/init.d/rpcd restart >/dev/null 2>&1
 }

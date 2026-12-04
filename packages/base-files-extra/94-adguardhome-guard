@@ -1,0 +1,23 @@
+#!/bin/sh
+# 镜像里同时存在 adguardhome（官方包）与 luci-app-adguardhome 两套 init 脚本与配置：
+#   /etc/init.d/adguardhome        + /etc/config/adguardhome     （官方包）
+#   /etc/init.d/AdGuardHome        + /etc/config/AdGuardHome     （luci 包）
+# 两套互相覆盖同一份 yaml，且在 enabled=0 时仍会执行探测脚本，导致每次开机报
+# "awk: /etc/adguardhome/adguardhome.yaml: No such file or directory"。
+#
+# 处理：统一到 luci 版（LuCI 界面依赖它），停用官方版的 init 与服务；
+#        若 luci 版本身未启用，则一并去掉开机启动项，避免无意义启动与报错。
+
+[ -n "$IPKG_INSTROOT" ] && exit 0
+
+if [ -x /etc/init.d/adguardhome ]; then
+	/etc/init.d/adguardhome disable >/dev/null 2>&1
+	/etc/init.d/adguardhome stop >/dev/null 2>&1
+fi
+
+enabled=$(uci -q get AdGuardHome.AdGuardHome.enabled)
+if [ "$enabled" != "1" ]; then
+	[ -x /etc/init.d/AdGuardHome ] && /etc/init.d/AdGuardHome disable >/dev/null 2>&1
+	logger -t adguardhome-guard "AdGuardHome 未启用，已移除开机启动项（避免 yaml 缺失告警）"
+fi
+exit 0

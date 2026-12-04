@@ -1,0 +1,23 @@
+#!/bin/sh
+# frpc 的默认 server_addr 是 127.0.0.1:7000（占位值）。
+# 未配置真实服务器时，服务会每 5 秒重连一次并因 loginFailExit 退出，
+# 被 procd 反复拉起 —— 日志被 "connection refused" 刷满，进程一直在 churn。
+# 这里只在检测到占位地址时停用服务（保留配置，填好地址后手动启用即可）。
+
+[ -n "$IPKG_INSTROOT" ] && exit 0
+[ -x /etc/init.d/frpc ] || exit 0
+
+addr=$(uci -q get frpc.common.server_addr)
+case "$addr" in
+	""|127.0.0.1|localhost|0.0.0.0)
+		;;
+	*)
+		exit 0        # 已配置真实地址，不做处理
+		;;
+esac
+
+[ -L /etc/rc.d/S99frpc ] || exit 0
+/etc/init.d/frpc disable >/dev/null 2>&1
+/etc/init.d/frpc stop >/dev/null 2>&1
+logger -t frpc-guard "server_addr 仍是占位值(${addr:-空})，已停用 frpc；填好服务器地址后 /etc/init.d/frpc enable 即可"
+exit 0
