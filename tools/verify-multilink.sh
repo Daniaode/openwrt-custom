@@ -58,7 +58,9 @@ phase_svc() {
 	chk "state.json 存在" "[ -s /var/run/wanmgr/state.json ]"
 
 	t1=$(sed -n 's/.*"ts": *\([0-9]*\).*/\1/p' /var/run/wanmgr/state.json 2>/dev/null | head -1)
-	sleep 6
+	# state.json 现在每个探针周期才写一次（默认 30 秒），而写状态本身要 fork，
+	# 所以不能再假设它 6 秒内必变。等一个周期再断言。
+	sleep 35
 	t2=$(sed -n 's/.*"ts": *\([0-9]*\).*/\1/p' /var/run/wanmgr/state.json 2>/dev/null | head -1)
 	if [ -n "$t1" ] && [ -n "$t2" ] && [ "$t2" -gt "$t1" ]; then
 		ok "state.json 在推进（$t1 → $t2）"
@@ -140,9 +142,17 @@ phase_policy() {
 	# 才有意义（8.8.8.8 必须仍按主表走）。
 	chk "control: 8.8.8.8 仍能出网" "ip -4 route get 8.8.8.8"
 
-	# policy_remove 会立即 wm_apply，但给它两秒把表也清干净。
+	# policy_remove 只标记待应用，真正回收由守护进程在 2 秒内完成。
 	ubus call wanmgr policy_remove '{"name":"vtmp"}' >/dev/null 2>&1
-	sleep 3
+	n=0
+	while [ "$n" -lt 20 ]; do
+		if ! ip -4 rule show | grep -q '^900:.*lookup 1000' &&
+		   [ -z "$(ip -4 route show table 1000)" ]; then
+			break
+		fi
+		sleep 1
+		n=$((n + 1))
+	done
 	chk "规则已回收" "! ip -4 rule show | grep -q '^900:.*lookup 1000'"
 	chk "table 1000 已清空" "[ -z \"\$(ip -4 route show table 1000)\" ]"
 

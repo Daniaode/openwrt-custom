@@ -237,7 +237,50 @@ wm_dial_apply() {
 		ubus call network.interface."$sec" up >/dev/null 2>&1 || ifup "$sec" 2>/dev/null
 	done
 
+	# A hold entry for an interface that no longer exists would silence the
+	# next session that reuses that name, so prune them here.
+	if [ -f "$WM_DIAL_HOLD" ]; then
+		for sec in $(cat "$WM_DIAL_HOLD" 2>/dev/null); do
+			[ -d "/sys/class/net/$sec" ] || [ -n "$(wm_iface_device "$sec")" ] ||
+				[ -n "$(uci -q get "network.$sec")" ] || wm_dial_hold_del "$sec"
+		done
+	fi
+
 	wm_log "dial: $(wm_dial_ifaces | wc -l) session(s) configured"
+}
+
+# Manual control of single sessions.  A session the user deliberately took
+# down must stay down: the watchdog would otherwise re-dial it after four
+# failed probes, which looks like the button did nothing.
+WM_DIAL_HOLD=$WM_RUN/hold
+
+wm_dial_held() {
+	[ -f "$WM_DIAL_HOLD" ] && grep -qx "$1" "$WM_DIAL_HOLD" 2>/dev/null
+}
+
+wm_dial_hold_add() {
+	touch "$WM_DIAL_HOLD"
+	grep -qx "$1" "$WM_DIAL_HOLD" 2>/dev/null || echo "$1" >> "$WM_DIAL_HOLD"
+}
+
+wm_dial_hold_del() {
+	[ -f "$WM_DIAL_HOLD" ] || return 0
+	grep -vx "$1" "$WM_DIAL_HOLD" > "$WM_DIAL_HOLD.new" 2>/dev/null
+	mv -f "$WM_DIAL_HOLD.new" "$WM_DIAL_HOLD"
+}
+
+wm_dial_session_down() {
+	wm_dial_hold_add "$1"
+	rm -f "$WM_RUN/d_$1"
+	ubus call network.interface."$1" down >/dev/null 2>&1 || ifdown "$1" 2>/dev/null
+	wm_log "dial: session $1 taken down by hand"
+}
+
+wm_dial_session_up() {
+	wm_dial_hold_del "$1"
+	rm -f "$WM_RUN/d_$1"
+	ubus call network.interface."$1" up >/dev/null 2>&1 || ifup "$1" 2>/dev/null
+	wm_log "dial: session $1 brought up"
 }
 
 # Re-dial sessions that are down.  Called from the daemon loop; the counter
@@ -249,6 +292,8 @@ wm_dial_watchdog() {
 
 	for sec in $(wm_dial_ifaces); do
 		file="$WM_RUN/d_$sec"
+
+		wm_dial_held "$sec" && continue
 
 		# Judge the *session*, not the device.  The macvlan stays in the
 		# kernel even when the PPPoE session behind it is dead, so watching

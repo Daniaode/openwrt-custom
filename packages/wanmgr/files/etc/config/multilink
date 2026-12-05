@@ -1,6 +1,11 @@
 config globals 'globals'
 	option enabled '1'
-	option interval '5'
+	# State tick.  Every tick only refreshes routing if something asked for
+	# it; the web pages poll far faster than this on their own.
+	option interval '10'
+	# ICMP interval.  Probes are the only per-WAN forks, so this is the knob
+	# that decides idle load on boxes with several links.
+	option probe_interval '30'
 	option timeout '2'
 	option loss_warn '20'
 	option loss_fail '60'

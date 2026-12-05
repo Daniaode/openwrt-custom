@@ -282,7 +282,9 @@ fi
 # =========================================================================
 echo "== 5. 故障剔除：断开 vw2 ==" | tee -a "$LOG"
 ip link set vw2 down
-t=$(wait_state single 40) && ok "${t}s 后收敛为单 nexthop" || bad "40s 内没剔除 vw2"
+# v27 起探测是自适应的：健康时 30 秒一次，一旦有链路报错立刻切回
+# 10 秒一次，再按 fail_threshold=3 次确认，最坏 60 秒左右收敛。
+t=$(wait_state single 100) && ok "${t}s 后收敛为单 nexthop" || bad "100s 内没剔除 vw2"
 say "--- table 100 after failure:"; ip -4 route show table 100 >> "$LOG" 2>&1
 
 snap; b1=$C1; b2=$C2
@@ -299,7 +301,7 @@ sleep 2
 # 坑 4：接口 down/up 内核不恢复手工静态路由，少了它 wm_gw4 读不到网关
 ip route add default via 10.99.2.2 dev vw2 metric 901 2>/dev/null
 
-t=$(wait_state dual 60) && ok "${t}s 后恢复双 nexthop" || bad "60s 内没回切"
+t=$(wait_state dual 100) && ok "${t}s 后恢复双 nexthop" || bad "100s 内没回切"
 say "--- table 100 after recovery:"; ip -4 route show table 100 >> "$LOG" 2>&1
 
 snap; b1=$C1; b2=$C2

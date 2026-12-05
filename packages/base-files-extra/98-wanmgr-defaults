@@ -1,0 +1,42 @@
+#!/bin/sh
+# Keep the default config in step with the daemon, without overwriting a
+# deliberate choice.
+#
+# v27 split "how often the state tick runs" from "how often ICMP runs": a
+# 5 second tick with a probe in it was the single largest source of idle
+# wakeups on this image.  A stock v26 install has interval=5 and no
+# probe_interval, which is exactly the old default, so it is safe to move.
+
+[ -n "$IPKG_INSTROOT" ] && exit 0
+
+. /lib/functions.sh
+
+enabled=$(uci -q get multilink.globals.enabled)
+if [ "$enabled" != "1" ] && [ "$enabled" != "0" ]; then
+	exit 0
+fi
+
+iv=$(uci -q get multilink.globals.interval)
+pi=$(uci -q get multilink.globals.probe_interval)
+changed=0
+msg=""
+
+case "$iv" in
+	''|*[!0-9]*) uci -q set multilink.globals.interval='10'; changed=1
+		msg="$msg interval=10";;
+	5) uci -q set multilink.globals.interval='10'; changed=1
+		msg="$msg interval:5->10";;
+esac
+
+if [ -z "$pi" ]; then
+	uci -q set multilink.globals.probe_interval='30'
+	changed=1
+	msg="$msg probe_interval=30"
+fi
+
+if [ "$changed" = "1" ]; then
+	uci -q commit multilink
+	logger -t wanmgr-defaults "已更新探测默认值：$msg（避免 5 秒一次 ICMP 带来的空载唤醒）"
+fi
+
+exit 0

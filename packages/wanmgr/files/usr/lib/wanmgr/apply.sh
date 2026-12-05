@@ -97,6 +97,9 @@ wm_apply() {
 wm_dial_sync() {
 	local sig
 
+	# No multi-dial lines at all: skip the signature work entirely.
+	[ -n "$(wm_dial_sections)" ] || { wm_dial_watchdog; return 0; }
+
 	sig=$(wm_dial_sig)
 
 	if [ "$sig" != "$(cat "$WM_DIAL_SIG" 2>/dev/null)" ]; then
@@ -109,21 +112,24 @@ wm_dial_sync() {
 	wm_dial_watchdog
 }
 
+# Re-apply routing when the probe results actually changed.
+#
+# The verdicts, addresses and gateways are all in the TSV, so comparing it with
+# the previous cycle is enough -- and costs one fork instead of the old
+# uci+grep+jq+two `ip route` pipeline.  A config change does not go through
+# here at all: rpcd drops the dirty flag and the daemon applies unconditionally.
 wm_apply_if_changed() {
-	local sig
+	WM_APPLY_N=$(( ${WM_APPLY_N:-0} + 1 ))
 
-	sig=$( {
-		uci -q show multilink 2>/dev/null | grep -vE '\.(ml_auto|probe4|probe6|label)='
-		[ -f "$WM_STATE" ] && jq -c '[.wans[]? | {n: .name, d: .device,
-			s: {v4: .families.v4.status, v6: .families.v6.status}}]' "$WM_STATE" 2>/dev/null
-		ip -4 route show default 2>/dev/null
-		ip -6 route show default 2>/dev/null
-	} | md5sum)
-
-	[ "$sig" = "$(cat "$WM_APPLY_SIG" 2>/dev/null)" ] && return 0
+	if [ -f "$WM_APPLY_SIG" ] && cmp -s "$WM_TSV" "$WM_RUN/state.prev" &&
+	   [ "$WM_APPLY_N" -lt 10 ]; then
+		return 0
+	fi
 
 	wm_apply
-	echo "$sig" > "$WM_APPLY_SIG"
+	cp -f "$WM_TSV" "$WM_RUN/state.prev" 2>/dev/null
+	echo "$WM_CYCLE_TS" > "$WM_APPLY_SIG"
+	WM_APPLY_N=0
 }
 
 # Full boot application: dial first (it creates interfaces), then rules.

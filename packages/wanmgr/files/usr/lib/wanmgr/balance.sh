@@ -59,18 +59,28 @@ wm_lan_cidrs6() {
 }
 
 wm_balance_clean() {
-	local i=0
+	local i=0 n prev
 
 	wm_del_rule "$WM_BAL_PRIO" 4
 	wm_del_rule "$WM_BAL_PRIO" 6
 	wm_flush_table "$WM_BAL_T4" 4
 	wm_flush_table "$WM_BAL_T6" 6
 
-	while [ $i -lt "$WM_EXC_MAX" ]; do
+	# Same high-water-mark trick as the policy tables: only the exception
+	# priorities that were actually used are probed.
+	n=$( { wm_lan_cidrs; wm_lan_cidrs6; } | wc -l )
+	n=$((n + 2))
+	prev=$(cat "$WM_RUN/exc.count" 2>/dev/null)
+	case "$prev" in ''|*[!0-9]*) prev=0 ;; esac
+	[ "$prev" -gt "$n" ] && n=$prev
+	[ "$n" -ge "$WM_EXC_MAX" ] && n="$WM_EXC_MAX"
+
+	while [ $i -le "$n" ]; do
 		wm_del_rule $((WM_EXC_PRIO + i)) 4
 		wm_del_rule $((WM_EXC_PRIO + i)) 6
 		i=$((i + 1))
 	done
+	echo "$((n))" > "$WM_RUN/exc.count" 2>/dev/null
 }
 
 # Traffic destined for the LAN must never be pulled into a WAN table.

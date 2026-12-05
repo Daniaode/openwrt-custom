@@ -25,6 +25,8 @@ var callSave = rpc.declare({ object: 'wanmgr', method: 'dial_save', params: [ 'd
 var callRemove = rpc.declare({ object: 'wanmgr', method: 'dial_remove', params: [ 'name' ] });
 var callApply = rpc.declare({ object: 'wanmgr', method: 'dial_apply' });
 var callClean = rpc.declare({ object: 'wanmgr', method: 'dial_clean' });
+var callSession = rpc.declare({ object: 'wanmgr', method: 'dial_session',
+	params: [ 'iface', 'action' ] });
 
 var wans = [], lines = [], sessions = [];
 
@@ -33,6 +35,7 @@ function refresh() {
 		wans = (r[0] && r[0].wans) || [];
 		lines = (r[1] && r[1].lines) || [];
 		sessions = (r[1] && r[1].sessions) || [];
+		if (document.body.classList.contains('modal-overlay-active')) return;
 		render();
 	}).catch(function() {});
 }
@@ -88,7 +91,7 @@ function render() {
 
 	if (sessions.length === 0) {
 		sbody.appendChild(E('tr', {}, [
-			E('td', { colspan: 4, style: 'text-align:center;color:#777;padding:1em' }, [ '暂无会话' ])
+			E('td', { colspan: 5, style: 'text-align:center;color:#777;padding:1em' }, [ '暂无会话' ])
 		]));
 		return;
 	}
@@ -105,6 +108,29 @@ function render() {
 			E('td', {}, [
 				E('div', {}, [ s.addr4 || '—' ]),
 				s.addr6 ? E('div', { style: 'color:#666;font-size:90%' }, [ s.addr6 ]) : ''
+			]),
+			E('td', { style: 'white-space:nowrap' }, [
+				E('button', {
+					'class': 'btn',
+					click: function() {
+						callSession(s.iface, 'reconnect').then(function() {
+							ui.addNotification(null, E('p', {}, [ s.iface + ' 正在重连' ]), 'info');
+							setTimeout(refresh, 1500);
+						});
+					}
+				}, [ '重连' ]),
+				' ',
+				E('button', {
+					'class': 'btn cbi-button cbi-button-remove',
+					click: function() {
+						callSession(s.iface, 'down').then(function() {
+							ui.addNotification(null, E('p', {}, [
+								s.iface + ' 已断开，看门狗不会再自动拨号；点「重连」恢复。'
+							]), 'info');
+							setTimeout(refresh, 1500);
+						});
+					}
+				}, [ '断开' ])
 			])
 		]));
 	});
@@ -133,7 +159,11 @@ function edit(l) {
 	showForm(l.name ? '编辑多拨线路' : '新建多拨线路', [
 		E('div', { 'class': 'cbi-section' }, [
 			E('p', {}, [ '承载网口 ', f.wan, ' 启用 ', f.enabled ]),
-			E('p', {}, [ '会话数 ', f.count, '   起始跃点 ', f.metric ]),
+			E('p', {}, [ '会话数（同时拨号的 PPPoE 会话数量） ', f.count, ' 起始跃点 ', f.metric ]),
+			E('p', { style: 'color:#666;font-size:90%;line-height:1.6' }, [
+				'填 3 会生成 3 张 macvlan 网卡、各跑一条独立会话，每条都有自己的 IP，'
+				+ '所以带宽能叠加；填 1 就是普通单拨。需要运营商允许同一账号多拨。'
+			]),
 			E('p', {}, [ '账号 ', f.username ]),
 			E('p', {}, [ '密码 ', f.password ]),
 			E('p', {}, [ E('label', {}, [ f.v6, ' 同时请求 IPv6 前缀' ]) ]),
@@ -229,7 +259,8 @@ return view.extend({
 					E('th', { 'class': 'th' }, [ '接口' ]),
 					E('th', { 'class': 'th' }, [ '设备' ]),
 					E('th', { 'class': 'th' }, [ '连接' ]),
-					E('th', { 'class': 'th' }, [ '地址' ])
+					E('th', { 'class': 'th' }, [ '地址' ]),
+					E('th', { 'class': 'th' }, [ '操作' ])
 				]),
 				E('tbody', { id: 'ds-body' })
 			])

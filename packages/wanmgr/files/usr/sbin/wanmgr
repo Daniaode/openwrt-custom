@@ -1,9 +1,16 @@
 #!/bin/sh
 # wanmgr daemon: probe every configured WAN, publish state, apply rules.
 #
-# One cycle = collect per-WAN results in parallel, then one jq pass to build
-# state.json.  Probing is the only place that forks; everything else is shell
-# builtins so a 5s cycle stays cheap.
+# One probe cycle = collect per-WAN results in parallel, then one jq pass to
+# build state.json.  Probing is the only place that forks; everything else is
+# shell builtins.
+#
+# Load discipline (this box must idle at ~0.00):
+#   * the loop body is sleep + a counter, no fork when nothing is due
+#   * ICMP runs on probe_interval, not on every state tick
+#   * routing is re-applied only when rpcd touches the dirty flag (a config
+#     change) or when a probe cycle sees a different link verdict
+#   * `date` is not called per cycle; due-ness is counted, not timestamped
 
 . /lib/functions.sh
 . /usr/lib/wanmgr/common.sh
@@ -49,6 +56,11 @@ wm_eval_wan() {
 	wm_eval_family "$cfg" "$label" "$iface" "$device" "$primary" "v6" "$v6" "$arp"
 }
 
+wm_now() {
+	[ -n "$WM_CYCLE_TS" ] && { echo "$WM_CYCLE_TS"; return; }
+	date +%s
+}
+
 wm_eval_family() {
 	local cfg="$1" label="$2" iface="$3" device="$4" primary="$5" fam="$6" on="$7"
 	local arp="$8"
@@ -59,7 +71,7 @@ wm_eval_family() {
 
 	[ "$on" = "1" ] || { printf '%s\t%s\t%s\t%s\t%s\t%s\tnone\t0\t0\t%s\t%s\n' \
 		"$cfg" "$(wm_tab "$label")" "$iface" "$device" "$primary" "$fam" \
-		"$(date +%s)" "未启用" >> "$WM_TSV"; return 0; }
+		"$(wm_now)" "未启用" >> "$WM_TSV"; return 0; }
 
 	if [ "$fam" = "v4" ]; then
 		addr=$(wm_addr4 "$device"); gw=$(wm_gw4 "$device")
@@ -70,7 +82,7 @@ wm_eval_family() {
 	if [ -z "$addr" ]; then
 		printf '%s\t%s\t%s\t%s\t%s\t%s\tnone\t0\t0\t%s\t%s\n' \
 			"$cfg" "$(wm_tab "$label")" "$iface" "$device" "$primary" "$fam" \
-			"$(date +%s)" "无地址" >> "$WM_TSV"
+			"$(wm_now)" "无地址" >> "$WM_TSV"
 		return 0
 	fi
 
@@ -78,7 +90,7 @@ wm_eval_family() {
 	if [ -z "$specs" ]; then
 		printf '%s\t%s\t%s\t%s\t%s\t%s\tnone\t0\t0\t%s\t%s\n' \
 			"$cfg" "$(wm_tab "$label")" "$iface" "$device" "$primary" "$fam" \
-			"$(date +%s)" "未配置探测" >> "$WM_TSV"
+			"$(wm_now)" "未配置探测" >> "$WM_TSV"
 		return 0
 	fi
 
@@ -126,12 +138,12 @@ wm_eval_family() {
 	local prev since
 	prev=$(cat "$WM_RUN/s_${cfg}_${fam}" 2>/dev/null)
 	if [ "$prev" != "$status" ]; then
-		since=$(date +%s)
+		since=$(wm_now)
 		printf '%s\n' "$since" > "$WM_RUN/s_${cfg}_${fam}"
 	else
 		since=$(cat "$WM_RUN/s_${cfg}_${fam}" 2>/dev/null)
 	fi
-	[ -n "$since" ] || since=$(date +%s)
+	[ -n "$since" ] || since=$(wm_now)
 
 	printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
 		"$cfg" "$(wm_tab "$label")" "$iface" "$device" "$primary" "$fam" \
@@ -169,24 +181,33 @@ wm_debounce() {
 	wm_counter_set "$cfg" "$fam" "$fc" "$okc"
 }
 
-wm_cycle() {
-	local enabled started elapsed sleep_for
+# Globals are read once per probe cycle: uci is a fork.
+wm_load_globals() {
+	local g
 
-	enabled=$(uci -q get multilink.globals.enabled)
-	[ "$enabled" = "1" ] || return 0
-
-	wm_ensure_run
-	started=$(date +%s)
-
-	# Globals are read once per cycle: uci is a fork, and per-family reads
-	# would add dozens of them.
-	WM_G_INTERVAL=$(uci -q get multilink.globals.interval); WM_G_INTERVAL=${WM_G_INTERVAL:-5}
+	WM_G_INTERVAL=$(uci -q get multilink.globals.interval); WM_G_INTERVAL=${WM_G_INTERVAL:-10}
+	WM_G_PROBE=$(uci -q get multilink.globals.probe_interval); WM_G_PROBE=${WM_G_PROBE:-30}
 	WM_G_TIMEOUT=$(uci -q get multilink.globals.timeout); WM_G_TIMEOUT=${WM_G_TIMEOUT:-2}
 	WM_G_WARN=$(uci -q get multilink.globals.loss_warn); WM_G_WARN=${WM_G_WARN:-20}
 	WM_G_FAIL=$(uci -q get multilink.globals.loss_fail); WM_G_FAIL=${WM_G_FAIL:-60}
 	WM_G_FAILTH=$(uci -q get multilink.globals.fail_threshold); WM_G_FAILTH=${WM_G_FAILTH:-3}
 	WM_G_RECTH=$(uci -q get multilink.globals.recover_threshold); WM_G_RECTH=${WM_G_RECTH:-3}
+
+	case "$WM_G_INTERVAL" in ''|*[!0-9]*) WM_G_INTERVAL=10 ;; esac
+	case "$WM_G_PROBE" in ''|*[!0-9]*) WM_G_PROBE=30 ;; esac
+	[ "$WM_G_INTERVAL" -ge 2 ] || WM_G_INTERVAL=2
+	[ "$WM_G_PROBE" -ge "$WM_G_INTERVAL" ] || WM_G_PROBE="$WM_G_INTERVAL"
+
+	WM_PROBE_EVERY=$((WM_G_PROBE / WM_G_INTERVAL))
+	[ "$WM_PROBE_EVERY" -ge 1 ] || WM_PROBE_EVERY=1
+	WM_PROBE_EVERY_BASE=$WM_PROBE_EVERY
+
 	export WM_G_TIMEOUT WM_G_WARN WM_G_FAIL WM_G_FAILTH WM_G_RECTH
+}
+
+wm_probe_cycle() {
+	WM_CYCLE_TS=$(date +%s)
+	export WM_CYCLE_TS
 
 	: > "$WM_TSV.new"
 	WM_TSV_SAVE="$WM_TSV"
@@ -209,24 +230,16 @@ wm_cycle() {
 	wm_state_write
 
 	# Routing follows the published state, but only when it changed.
-	. /usr/lib/wanmgr/apply.sh
-	wm_dial_sync
 	wm_apply_if_changed
 
-	# DNS answers rotate; refresh the domain sets every 30 minutes.
-	now=$(date +%s)
-	if [ $((now - ${WM_RESOLVE_TS:-0})) -ge 1800 ]; then
-		WM_RESOLVE_TS=$now
-		wm_policy_refresh_domains 2>/dev/null
-	fi
-
-	[ -n "$WM_ONCE" ] && return 0
-
-	elapsed=$(( $(date +%s) - started ))
-	if [ "$elapsed" -lt "$WM_G_INTERVAL" ]; then
-		sleep $((WM_G_INTERVAL - elapsed))
+	# Adaptive cadence: a link that is down (or flapping) is probed every
+	# state tick, a healthy one only every probe_interval.  Idle boxes stay
+	# quiet, and a failure is not stuck waiting a full interval to be
+	# confirmed three times.
+	if awk -F'\t' '$7 == "fail" || $7 == "warn" { found = 1 } END { exit !found }' "$WM_TSV" 2>/dev/null; then
+		WM_PROBE_EVERY=1
 	else
-		sleep 1
+		WM_PROBE_EVERY=$WM_PROBE_EVERY_BASE
 	fi
 }
 
@@ -236,11 +249,53 @@ trap 'wm_cleanup; exit 0' INT TERM
 
 wm_ensure_run
 . /usr/lib/wanmgr/apply.sh
+wm_load_globals
 wm_apply_start
 
-# --once runs a single cycle and exits; used by the test harness.
-[ "$1" = "--once" ] && { WM_ONCE=1; wm_cycle; exit 0; }
+# --once runs a single full cycle and exits; used by the test harness.
+if [ "$1" = "--once" ]; then
+	WM_ONCE=1
+	wm_probe_cycle
+	exit 0
+fi
 
+tick=0
 while :; do
-	wm_cycle
+	# A config change from rpcd: re-read globals and re-apply immediately.
+	if [ -f "$WM_RUN/dirty" ]; then
+		rm -f "$WM_RUN/dirty"
+		wm_load_globals
+		# A config change must always re-apply: wm_apply_if_changed is
+		# content driven, and the TSV looks exactly the same before and after
+		# a policy was added.
+		rm -f "$WM_APPLY_SIG"
+		WM_APPLY_N=0
+		wm_policy_fetch_due
+		wm_probe_cycle
+		wm_dial_sync
+		wm_policy_tick
+		tick=0
+	else
+		tick=$((tick + 1))
+		if [ "$tick" -ge "$WM_PROBE_EVERY" ]; then
+			tick=0
+			# Lists before rules: a rule whose only selector is a remote
+			# file has nothing to match until the file is on disk.
+			wm_policy_fetch_due
+			wm_probe_cycle
+			# Multi-dial and DNS re-resolution are slow-moving; the probe
+			# cycle is the natural place for them.
+			wm_dial_sync
+			wm_policy_tick
+		fi
+	fi
+
+	# Sleep in small slices so a config change from rpcd is picked up within
+	# a second or two; a single long sleep would make the web UI feel stuck.
+	left=$WM_G_INTERVAL
+	while [ "$left" -gt 0 ]; do
+		sleep 2
+		left=$((left - 2))
+		[ -f "$WM_RUN/dirty" ] && break
+	done
 done

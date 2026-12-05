@@ -77,6 +77,14 @@ wm_is_ethernet_dev() {
 	return 1
 }
 
+# Tell the daemon something changed.  A flag file instead of a signature:
+# rpcd knows it wrote the config, so the daemon does not need to fork uci
+# every cycle to find out.
+wm_mark_dirty() {
+	wm_ensure_run
+	: > "$WM_RUN/dirty"
+}
+
 # --- configuration access -------------------------------------------------
 # Plain uci reads so helpers work even when no config_load has happened.
 wm_conf_get() { uci -q get "multilink.$1.$2" 2>/dev/null; }
@@ -141,15 +149,22 @@ wm_flush_table() {
 	fi
 }
 
+# One priority can carry several rules: a rule with several source prefixes
+# installs one `from` entry per prefix, all at the same prio.  `ip rule del
+# prio N` removes only the first match, so keep going until none is left --
+# otherwise removing a policy leaves its siblings behind forever.
 wm_del_rule() {
-	local prio="$1" fam="$2"
+	local prio="$1" fam="$2" n=0
 
 	case "$prio" in ''|*[!0-9]*) return 1 ;; esac
 	[ "$prio" -ge 1 ] 2>/dev/null || return 1
 
-	if [ "$fam" = 6 ]; then
-		ip -6 rule del prio "$prio" 2>/dev/null
-	else
-		ip -4 rule del prio "$prio" 2>/dev/null
-	fi
+	while [ "$n" -lt 64 ]; do
+		if [ "$fam" = 6 ]; then
+			ip -6 rule del prio "$prio" 2>/dev/null || break
+		else
+			ip -4 rule del prio "$prio" 2>/dev/null || break
+		fi
+		n=$((n + 1))
+	done
 }

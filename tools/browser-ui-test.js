@@ -237,6 +237,52 @@ async function main() {
 			closed ? ok('「添加 WAN」取消后关闭') : bad('「添加 WAN」点取消后没关');
 		}
 
+		// --- 3b. 检测条件弹窗：可拖动、多目标、DNS 也有测试按钮 ----------
+		const probeOpen = await evalIn(page, `(() => {
+			const b = Array.from(document.querySelectorAll('button')).find(x => x.textContent.trim() === '检测条件');
+			if (!b) return 'no-button';
+			b.click();
+			return 'clicked';
+		})()`);
+		const probeShown = probeOpen === 'clicked'
+			&& await waitFor(page, '!!document.querySelector(".modal input[type=checkbox]")', 5000);
+		probeShown ? ok('「检测条件」弹窗打开') : bad('「检测条件」弹窗没打开（' + probeOpen + '）');
+
+		if (probeShown) {
+			const ctl = await evalIn(page, `(() => {
+				const m = document.querySelector('.modal');
+				const tests = Array.from(m.querySelectorAll('button')).filter(x => x.textContent.trim() === '测试').length;
+				const adds = Array.from(m.querySelectorAll('button')).filter(x => /添加目标/.test(x.textContent)).length;
+				const ins = m.querySelectorAll('input.cbi-input-text').length;
+				return { tests: tests, adds: adds, ins: ins };
+			})()`);
+			ctl.tests >= 4 ? ok('Ping/DNS 每行都有测试按钮（' + ctl.tests + ' 个）')
+				: bad('测试按钮只有 ' + ctl.tests + ' 个，DNS 行可能缺测试');
+			ctl.adds >= 4 ? ok('每类目标都能「添加目标」（' + ctl.adds + ' 个入口）')
+				: bad('「添加目标」入口只有 ' + ctl.adds + ' 个');
+			ctl.ins >= 4 ? ok('目标输入框可多行（' + ctl.ins + ' 个）')
+				: bad('目标输入框只有 ' + ctl.ins + ' 个');
+
+			const dragged = await evalIn(page, `(() => {
+				const m = document.querySelector('.modal');
+				const h = m.querySelector('h4');
+				if (!h) return 'no-h4:' + m.style.left;
+				const before = m.style.left;
+				const r = m.getBoundingClientRect();
+				h.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: r.left + 20, clientY: r.top + 10 }));
+				document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: r.left + 140, clientY: r.top + 90 }));
+				document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+				return before + '|' + m.style.left + '|' + m.style.top;
+			})()`);
+			const parts = String(dragged).split('|');
+			(parts.length === 3 && parts[0] !== parts[1] && parts[1] !== '')
+				? ok('弹窗可拖动（left ' + parts[0] + ' → ' + parts[1] + '）')
+				: bad('弹窗拖不动（' + dragged + '）');
+
+			await evalIn(page, `(() => { const b = Array.from(document.querySelectorAll('.modal button')).find(x => x.textContent.trim() === '取消'); if (b) b.click(); })()`);
+			await waitFor(page, '!document.body.classList.contains("modal-overlay-active")', 5000);
+		}
+
 		// --- 4. 策略页：新建 → 保存 → 出现 → 删除 -------------------------
 		await page.send('Page.navigate', { url: BASE + '/cgi-bin/luci/admin/network/multilink/policy' });
 		await waitFor(page, '(document.body&&document.body.innerText||"").indexOf("多链路 — 策略路由") >= 0', 25000);
@@ -257,7 +303,9 @@ async function main() {
 		if (modal) {
 			const filled = await evalIn(page, `(() => {
 				const m = document.querySelector('.modal');
-				const ta = m.querySelector('textarea');
+				// 第一栏是「源地址/网段」，第二栏才是「目的地址/网段」。
+				// 这里走目的侧，顺带验证两侧分栏后的表单仍然可用。
+				const ta = m.querySelectorAll('textarea')[1] || m.querySelector('textarea');
 				if (!ta) return 'no-field';
 				ta.value = '198.51.100.7';
 				ta.dispatchEvent(new Event('input', { bubbles: true }));
@@ -307,19 +355,89 @@ async function main() {
 			}
 		}
 
-		// --- 5. 聚合页：成员表格 ------------------------------------------
+		// --- 5. 聚合页：成员增删改 ----------------------------------------
 		await page.send('Page.navigate', { url: BASE + '/cgi-bin/luci/admin/network/multilink/balance' });
 		await waitFor(page, '(document.body&&document.body.innerText||"").indexOf("多链路 — 链路聚合") >= 0', 25000);
-		// 标题是同步渲染的，成员表格要等 wanmgr.wans 回来才有，所以必须等。
-		// 之前的写法一导航就数勾选框，rpc 稍慢就误报「没有成员」。
-		const hasMembers = await waitFor(page,
-			'Array.from(document.querySelectorAll("input[type=checkbox]")).length > 0', 20000);
-		if (hasMembers) {
-			ok('聚合页渲染出成员勾选框');
-		} else {
-			const why = await evalIn(page,
-				'((document.body&&document.body.innerText||"").replace(/\\s+/g," ")).slice(0,160)');
-			bad('聚合页没有成员勾选框：' + fmt(String(why)));
+		await evalIn(page, 'window.confirm = function(){ return true; }; window.alert = function(){};');
+
+		// 标题同步渲染，成员表要等 wanmgr.wans 回来；等状态列出现，别数控件。
+		const ready = await waitFor(page, '!!document.getElementById("bl-body")', 20000);
+		ready ? ok('聚合页渲染出成员表格') : bad('聚合页没有成员表格');
+
+		const addBtn = await evalIn(page,
+			'!!Array.from(document.querySelectorAll("button")).find(x => x.textContent.trim() === "添加成员")');
+		addBtn ? ok('聚合页有「添加成员」按钮') : bad('聚合页没有「添加成员」按钮');
+
+		if (ready && addBtn) {
+			// 先记录当前成员数，添加后应 +1（或提示没有可加的 WAN）
+			// 空表里有一行「还没有成员」提示，加进第一个成员时行数不变，
+			// 所以用「带按钮的成员行」计数。
+			const beforeN = await evalIn(page, 'document.querySelectorAll("#bl-body tr button").length');
+			await evalIn(page, `(() => {
+				const b = Array.from(document.querySelectorAll('button')).find(x => x.textContent.trim() === '添加成员');
+				b.click();
+			})()`);
+			const addOpen = await waitFor(page, '!!document.querySelector(".modal select")', 5000);
+			if (addOpen) {
+				ok('「添加成员」弹窗打开（可选 WAN + 权重）');
+				await evalIn(page, `(() => {
+					const b = Array.from(document.querySelectorAll('.modal button')).find(x => x.textContent.trim() === '添加');
+					if (b) b.click();
+				})()`);
+				const added = await waitFor(page,
+					'document.querySelectorAll("#bl-body tr button").length > ' + beforeN, 20000);
+				added ? ok('添加后成员表出现新行并已下发')
+					: bad('添加后成员表没有变化');
+
+				if (added) {
+					// 编辑权重
+					const edited = await evalIn(page, `(() => {
+						const row = Array.from(document.querySelectorAll('#bl-body tr')).find(r => r.querySelector('button'));
+						if (!row) return 'no-row';
+						const b = Array.from(row.querySelectorAll('button')).find(x => x.textContent.trim() === '编辑');
+						if (!b) return 'no-edit';
+						b.click();
+						return 'clicked';
+					})()`);
+					const editOpen = edited === 'clicked'
+						&& await waitFor(page, '!!document.querySelector(".modal select")', 5000);
+					editOpen ? ok('成员「编辑」弹窗打开')
+						: bad('成员「编辑」弹窗没打开（' + edited + '）');
+					if (editOpen) {
+						await evalIn(page, `(() => {
+							const sel = document.querySelector('.modal select');
+							sel.value = sel.options[sel.options.length - 1].value;
+							sel.dispatchEvent(new Event('change', { bubbles: true }));
+							const b = Array.from(document.querySelectorAll('.modal button')).find(x => x.textContent.trim() === '保存');
+							if (b) b.click();
+						})()`);
+						const weightApplied = await waitFor(page,
+							'!document.body.classList.contains("modal-overlay-active")', 10000);
+						weightApplied ? ok('保存权重后弹窗关闭且已提交')
+							: bad('保存权重后弹窗没关');
+					}
+
+					// 删除刚才加的那一行，恢复到测试前状态
+					const removed = await evalIn(page, `(() => {
+						const row = Array.from(document.querySelectorAll('#bl-body tr')).find(r => r.querySelector('button'));
+						if (!row) return 'no-row';
+						const b = Array.from(row.querySelectorAll('button')).find(x => x.textContent.trim() === '删除');
+						if (!b) return 'no-del';
+						b.click();
+						return 'clicked';
+					})()`);
+					// 删空了以后 bl-body 里还会剩一行「还没有成员」提示，
+					// 所以不能数 <tr>，要数带按钮的成员行。
+					const gone = removed === 'clicked' && await waitFor(page,
+						'document.querySelectorAll("#bl-body tr button").length === 0', 20000);
+					gone ? ok('删除成员后该行消失') : bad('删除成员后该行还在（' + removed + '）');
+				}
+			} else {
+				const noWan = await evalIn(page,
+					'(document.body&&document.body.innerText||"").indexOf("没有可添加的 WAN") >= 0');
+				if (noWan) ok('没有可加的 WAN 时给出提示（符合预期）');
+				else bad('「添加成员」弹窗没打开且无提示');
+			}
 		}
 
 		// --- 6. 多拨页：线路表单 ------------------------------------------
@@ -340,9 +458,39 @@ async function main() {
 			&& await waitFor(page, '!!document.querySelector(".modal input")', 5000);
 		dialOpen ? ok('「新建线路」弹窗打开并带输入框') : bad('「新建线路」弹窗没打开（' + dialModal + '）');
 		if (dialOpen) {
+			// 会话数的含义必须写在界面上，不然只能靠猜
+			const explained = await evalIn(page,
+				'/同时拨号/.test((document.querySelector(".modal")||{}).innerText || "")');
+			explained ? ok('弹窗里写清了「会话数 = 同时拨号的 PPPoE 会话数量」')
+				: bad('弹窗没有解释会话数的含义');
+
 			await evalIn(page, `(() => { const b = Array.from(document.querySelectorAll('.modal button')).find(x => x.textContent.trim() === '取消'); if (b) b.click(); })()`);
 			const closed = await waitFor(page, '!document.body.classList.contains("modal-overlay-active")', 5000);
 			closed ? ok('取消能关掉弹窗') : bad('点取消后弹窗没关');
+		}
+
+		// 会话表：有会话时必须能手动重连/断开
+		const sessCols = await evalIn(page, `(() => {
+			const tables = Array.from(document.querySelectorAll('table'));
+			const t = tables[tables.length - 1];
+			if (!t) return 'no-table';
+			const ths = Array.from(t.querySelectorAll('th')).map(x => x.textContent.trim());
+			const rows = t.querySelectorAll('tbody tr').length;
+			const btns = Array.from(t.querySelectorAll('button')).map(x => x.textContent.trim());
+			return JSON.stringify({ ths: ths, rows: rows, btns: btns });
+		})()`);
+		let sess = {};
+		try { sess = JSON.parse(sessCols); } catch (e) {}
+		(sess.ths || []).indexOf('操作') >= 0
+			? ok('会话表有「操作」列')
+			: bad('会话表没有「操作」列（' + sessCols + '）');
+		if ((sess.btns || []).length > 0) {
+			((sess.btns || []).indexOf('重连') >= 0 && (sess.btns || []).indexOf('断开') >= 0)
+				? ok('每个会话都有「重连 / 断开」按钮')
+				: bad('会话行缺少重连/断开按钮（' + sessCols + '）');
+		} else {
+			// 没有会话时表格里只有一行「暂无会话」
+			ok('当前没有多拨会话，跳过重连按钮断言');
 		}
 	} finally {
 		cleanup();

@@ -19,6 +19,75 @@ function showForm(title, children, buttons) {
 	return ui.showModal(title, body);
 }
 
+// 检测条件表单比默认弹窗高得多，固定居中时底部的保存按钮会跑到视口外，
+// 而且用户经常要一边看链路状态一边改参数。所以让弹窗可以抓着标题栏拖动，
+// 内容区自己滚动，横向不超出窗口。
+function draggable(modal) {
+	// ui.showModal 返回的就是那个 .modal 元素本身（不是遮罩层），
+	// 但也兼容拿到遮罩层的情况。
+	var box = modal && (modal.classList && modal.classList.contains('modal')
+		? modal : modal.querySelector('.modal'));
+	if (!box) return modal;
+
+	var head = box.querySelector('h4') || box.firstChild;
+	if (!head) return modal;
+
+	box.style.position = 'fixed';
+	box.style.margin = '0';
+	box.style.width = 'min(56em, 94vw)';
+	box.style.maxHeight = '86vh';
+	box.style.overflow = 'auto';
+	box.style.zIndex = '1100';
+
+	var w = box.offsetWidth, h = box.offsetHeight;
+	var x = Math.max(8, (window.innerWidth - w) / 2);
+	var y = Math.max(8, (window.innerHeight - h) / 2);
+	box.style.left = x + 'px';
+	box.style.top = y + 'px';
+
+	head.style.cursor = 'move';
+	head.style.userSelect = 'none';
+	head.title = '按住拖动';
+
+	var ox = 0, oy = 0, dragging = false;
+
+	function move(ev) {
+		if (!dragging) return;
+		var nx = ev.clientX - ox, ny = ev.clientY - oy;
+		// 不让标题栏被拖出视口，否则就抓不回来了
+		nx = Math.min(Math.max(nx, -w + 120), window.innerWidth - 120);
+		ny = Math.min(Math.max(ny, 0), window.innerHeight - 40);
+		box.style.left = nx + 'px';
+		box.style.top = ny + 'px';
+		ev.preventDefault();
+	}
+
+	function up() {
+		dragging = false;
+		document.removeEventListener('mousemove', move);
+		document.removeEventListener('mouseup', up);
+	}
+
+	head.addEventListener('mousedown', function(ev) {
+		// 标题栏里没有输入控件，这里不需要过滤
+		dragging = true;
+		var r = box.getBoundingClientRect();
+		ox = ev.clientX - r.left;
+		oy = ev.clientY - r.top;
+		document.addEventListener('mousemove', move);
+		document.addEventListener('mouseup', up);
+		ev.preventDefault();
+	});
+
+	return modal;
+}
+
+function openForm(title, children, buttons) {
+	var m = showForm(title, children, buttons);
+	draggable(m);
+	return m;
+}
+
 var callWans = rpc.declare({ object: 'wanmgr', method: 'wans' });
 var callCandidates = rpc.declare({ object: 'wanmgr', method: 'candidates' });
 var callAdd = rpc.declare({ object: 'wanmgr', method: 'add', params: [ 'iface' ] });
@@ -120,8 +189,11 @@ function renderTable() {
 }
 
 function refresh() {
+	// 弹窗里正在编辑时不要重建表格：弹窗是挂在 body 上的独立节点，重建不会
+	// 弄丢它，但表格刷新会让用户看不到自己刚改的那一行之外的变化。
 	return callWans().then(function(r) {
 		state = r || { ts: 0, wans: [] };
+		if (document.body.classList.contains('modal-overlay-active')) return;
 		renderTable();
 	}).catch(function() {});
 }
@@ -149,7 +221,7 @@ function openAdd() {
 			]);
 		});
 
-		showForm('添加 WAN', [
+		openForm('添加 WAN', [
 			E('p', {}, [ '从 netifd 已有的接口里选择一个。IPv6 会自动跟随同名接口检测。' ]),
 			E('table', { 'class': 'table' }, [
 				E('tr', { 'class': 'tr table-titles' }, [
@@ -182,49 +254,102 @@ function openAdd() {
 }
 
 function parseProbes(list) {
-	var out = { ping: '', dns: '', arp: false };
+	var out = { ping: [], dns: [], arp: false };
 	(list || []).forEach(function(p) {
 		var i = p.indexOf(':'), k = p.slice(0, i), v = p.slice(i + 1);
-		if (k === 'ping') out.ping = v;
-		else if (k === 'dns') out.dns = v;
+		if (k === 'ping') out.ping.push(v);
+		else if (k === 'dns') out.dns.push(v);
 		else if (k === 'arp') out.arp = true;
 	});
 	return out;
 }
 
+// 一行「目标 + 测试 + 删除」。目标可以是多个 IP 或域名，后端本来就是按
+// 空格分隔的 list，所以这里只是让用户不必手写空格。
+function targetRow(fam, type, value, res, placeholder, device) {
+	var input = E('input', {
+		'class': 'cbi-input-text', value: value || '',
+		placeholder: placeholder || '', style: 'min-width:18em'
+	});
+
+	var rowEl = E('div', { style: 'display:flex;gap:.4em;align-items:center;margin:.2em 0' }, [
+		input,
+		E('button', {
+			'class': 'btn',
+			click: function() {
+				var t = input.value.trim();
+				if (!t) return;
+				res.textContent = '测试中…';
+				return callTest(device || '', fam, type, t).then(function(r) {
+					r = r || {};
+					if (type === 'dns') {
+						res.textContent = '%s：%s'.format(
+							t, r.verdict === 'ok' ? '解析成功' : '解析失败');
+					} else {
+						res.textContent = '%s：%s，延迟 %s ms，丢包 %s%%'.format(
+							fam.toUpperCase(), r.verdict === 'ok' ? '通' : '不通',
+							r.rtt || 0, r.loss || 0);
+					}
+				}).catch(function() { res.textContent = '测试失败'; });
+			}
+		}, [ '测试' ]),
+		E('button', {
+			'class': 'btn cbi-button cbi-button-remove',
+			click: function() { if (rowEl.parentNode) rowEl.parentNode.removeChild(rowEl); }
+		}, [ '×' ])
+	]);
+
+	return { el: rowEl, input: input };
+}
+
+function targetEditor(fam, type, values, res, placeholder, device) {
+	var box = E('div', {}, []);
+	var rows = [];
+
+	function add(v) {
+		var r = targetRow(fam, type, v, res, placeholder, device);
+		rows.push(r);
+		box.appendChild(r.el);
+	}
+
+	(values || []).forEach(function(v) { add(v); });
+	if (rows.length === 0) add('');
+
+	return {
+		el: E('div', {}, [
+			box,
+			E('button', {
+				'class': 'btn cbi-button cbi-button-add',
+				style: 'margin-top:.3em',
+				click: function() { add(''); }
+			}, [ '＋ 添加目标' ])
+		]),
+		values: function() {
+			return rows.map(function(r) { return r.input.value.trim(); })
+				.filter(function(v) { return v.length > 0; });
+		}
+	};
+}
+
 function openProbe(w) {
 	var p4 = parseProbes(w.probe4), p6 = parseProbes(w.probe6);
 
+	var res = E('div', { style: 'margin-top:.6em;min-height:1.4em;color:#444' }, []);
+
 	var f = {
-		label:  E('input', { 'class': 'cbi-input-text', value: w.label || '' }),
-		on4:    E('input', { type: 'checkbox', checked: w.v4 ? 'checked' : null }),
-		ping4:  E('input', { 'class': 'cbi-input-text', placeholder: '223.5.5.5', value: p4.ping }),
-		dns4:   E('input', { 'class': 'cbi-input-text', placeholder: 'www.qq.com', value: p4.dns }),
-		arp4:   E('input', { type: 'checkbox', checked: p4.arp ? 'checked' : null }),
-		on6:    E('input', { type: 'checkbox', checked: w.v6 ? 'checked' : null }),
-		ping6:  E('input', { 'class': 'cbi-input-text', placeholder: '2400:3200::1', value: p6.ping }),
-		dns6:   E('input', { 'class': 'cbi-input-text', placeholder: 'www.qq.com', value: p6.dns }),
-		res:    E('div', { style: 'margin-top:.6em;min-height:1.4em' }, [])
+		label: E('input', { 'class': 'cbi-input-text', value: w.label || '' }),
+		on4:   E('input', { type: 'checkbox', checked: w.v4 ? 'checked' : null }),
+		arp4:  E('input', { type: 'checkbox', checked: p4.arp ? 'checked' : null }),
+		on6:   E('input', { type: 'checkbox', checked: w.v6 ? 'checked' : null })
 	};
 
-	function testBtn(fam, input) {
-		return E('button', {
-			'class': 'btn',
-			click: function() {
-				var target = input.value.trim();
-				if (!target) return;
-				f.res.textContent = '测试中…';
-				return callTest(w.device, fam, 'ping', target).then(function(r) {
-					r = r || {};
-					f.res.textContent = '%s：%s，延迟 %s ms，丢包 %s%%'.format(
-						fam.toUpperCase(), r.verdict === 'ok' ? '通' : '不通',
-						r.rtt || 0, r.loss || 0);
-				});
-			}
-		}, [ '测试' ]);
-	}
+	// 测试按钮需要知道设备名，统一从这里读，避免每个按钮各自闭包
+	var ed4p = targetEditor('v4', 'ping', p4.ping, res, '223.5.5.5', w.device);
+	var ed4d = targetEditor('v4', 'dns',  p4.dns,  res, 'www.qq.com', w.device);
+	var ed6p = targetEditor('v6', 'ping', p6.ping, res, '2400:3200::1', w.device);
+	var ed6d = targetEditor('v6', 'dns',  p6.dns,  res, 'www.qq.com', w.device);
 
-	showForm('链路检测 — ' + (w.label || w.name), [
+	openForm('链路检测 — ' + (w.label || w.name), [
 		E('div', { 'class': 'cbi-section' }, [
 			E('label', {}, [ '名称 ', f.label ]),
 			E('p', { style: 'color:#666' }, [
@@ -236,20 +361,20 @@ function openProbe(w) {
 		E('div', { 'class': 'cbi-section' }, [
 			E('h4', {}, [ 'IPv4' ]),
 			E('p', {}, [ E('label', {}, [ f.on4, ' 启用 IPv4 检测' ]) ]),
-			E('p', {}, [ 'Ping 目标 ', f.ping4, ' ', testBtn('v4', f.ping4) ]),
-			E('p', {}, [ 'DNS 域名 ', f.dns4 ]),
+			E('div', { style: 'margin:.3em 0' }, [ E('strong', {}, [ 'Ping 目标' ]), ed4p.el ]),
+			E('div', { style: 'margin:.3em 0' }, [ E('strong', {}, [ 'DNS 域名' ]), ed4d.el ]),
 			E('p', {}, [ E('label', {}, [ f.arp4, ' ARP 检测网关（PPPoE 自动降级为 Ping）' ]) ])
 		]),
 
 		E('div', { 'class': 'cbi-section' }, [
 			E('h4', {}, [ 'IPv6' ]),
 			E('p', {}, [ E('label', {}, [ f.on6, ' 启用 IPv6 检测' ]) ]),
-			E('p', {}, [ 'Ping 目标 ', f.ping6, ' ', testBtn('v6', f.ping6) ]),
-			E('p', {}, [ 'DNS 域名 ', f.dns6 ]),
+			E('div', { style: 'margin:.3em 0' }, [ E('strong', {}, [ 'Ping 目标' ]), ed6p.el ]),
+			E('div', { style: 'margin:.3em 0' }, [ E('strong', {}, [ 'DNS 域名' ]), ed6d.el ]),
 			E('p', { style: 'color:#666' }, [ '没有 IPv6 地址的链路会显示为灰色，不算故障。' ])
 		]),
 
-		f.res
+		res
 	], [
 		E('button', { 'class': 'btn', click: ui.hideModal }, [ '取消' ]),
 		' ',
@@ -259,13 +384,13 @@ function openProbe(w) {
 				var p4l = [], p6l = [];
 
 				if (f.on4.checked) {
-					if (f.ping4.value.trim()) p4l.push('ping:' + f.ping4.value.trim());
-					if (f.dns4.value.trim())  p4l.push('dns:' + f.dns4.value.trim());
-					if (f.arp4.checked)       p4l.push('arp:auto');
+					ed4p.values().forEach(function(v) { p4l.push('ping:' + v); });
+					ed4d.values().forEach(function(v) { p4l.push('dns:' + v); });
+					if (f.arp4.checked) p4l.push('arp:auto');
 				}
 				if (f.on6.checked) {
-					if (f.ping6.value.trim()) p6l.push('ping:' + f.ping6.value.trim());
-					if (f.dns6.value.trim())  p6l.push('dns:' + f.dns6.value.trim());
+					ed6p.values().forEach(function(v) { p6l.push('ping:' + v); });
+					ed6d.values().forEach(function(v) { p6l.push('dns:' + v); });
 				}
 
 				var data = {
@@ -301,8 +426,6 @@ return view.extend({
 	},
 
 	render: function() {
-		var self = this;
-
 		var table = E('table', { 'class': 'table' }, [
 			E('tr', { 'class': 'tr table-titles' }, [
 				E('th', { 'class': 'th' }, [ '名称' ]),

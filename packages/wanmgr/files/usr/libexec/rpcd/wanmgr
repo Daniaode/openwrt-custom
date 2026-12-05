@@ -96,13 +96,51 @@ wm_json_list() {
 }
 
 wm_policy_json() {
-	local sec out=""
+	local sec out="" en
 
 	for sec in $(wm_sections_of rule); do
-		out="$out{\"name\":\"$sec\",\"label\":\"$(wm_conf_get "$sec" label)\",\"enabled\":$([ "$(wm_conf_get "$sec" enabled)" = "0" ] && echo false || echo true),\"family\":\"$(wm_conf_get "$sec" family)\",\"match\":\"$(wm_conf_get "$sec" match)\",\"egress\":\"$(wm_conf_get "$sec" egress)\",\"nexthop\":\"$(wm_conf_get "$sec" nexthop)\",\"value\":[$(for v in $(wm_conf_get "$sec" value); do printf '"%s",' "$v"; done | sed 's/,$//')]},"
+		[ "$(wm_conf_get "$sec" enabled)" = "0" ] && en=false || en=true
+		# printf, not string concatenation: "\t" inside double quotes is a
+		# literal backslash-t, which would collapse the whole record into one
+		# field and make the jq pass below fail.
+		out="$out$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+			"$sec" \
+			"$(printf '%s' "$(wm_conf_get "$sec" label)" | tr '\t\n' '  ')" \
+			"$en" \
+			"$(wm_conf_get "$sec" family)" \
+			"$(wm_conf_get "$sec" src)" \
+			"$(wm_conf_get "$sec" dst)" \
+			"$(wm_conf_get "$sec" domain)" \
+			"$(wm_conf_get "$sec" file)" \
+			"$(wm_conf_get "$sec" url)" \
+			"$(wm_conf_get "$sec" url_interval)" \
+			"$(wm_conf_get "$sec" egress)" \
+			"$(wm_conf_get "$sec" nexthop)" \
+			"$(wm_conf_get "$sec" match)" \
+			"$(wm_conf_get "$sec" value)")
+"
 	done
 
-	printf '[%s]\n' "${out%,}"
+	printf '%s' "$out" | jq -R -s '
+		split("\n")
+		| map(select(length > 0) | split("\t"))
+		| map({
+			name: .[0],
+			label: .[1],
+			enabled: (.[2] == "true"),
+			family: .[3],
+			src: (.[4] | split(" ") | map(select(length > 0))),
+			dst: (.[5] | split(" ") | map(select(length > 0))),
+			domain: (.[6] | split(" ") | map(select(length > 0))),
+			file: .[7],
+			url: .[8],
+			url_interval: ((.[9] // "") | tonumber? // 3600),
+			egress: .[10],
+			nexthop: .[11],
+			match: .[12],
+			value: (.[13] | split(" ") | map(select(length > 0)))
+		})
+	'
 }
 
 wm_dial_json() {
@@ -145,6 +183,7 @@ list)
   "dial_remove": { "name": "str" },
   "dial_apply": {},
   "dial_clean": {},
+  "dial_session": { "iface": "str", "action": "str" },
   "apply": {}
 }
 EOF
@@ -292,15 +331,27 @@ call)
 	policy_save)
 		data=$(printf '%s' "$input" | jq -c '.data // empty | if type == "string" then fromjson else . end')
 		name=$(printf '%s' "$data" | jq -r '.name // empty')
-		match=$(printf '%s' "$data" | jq -r '.match // "dst"')
 		family=$(printf '%s' "$data" | jq -r '.family // "v4"')
 		egress=$(printf '%s' "$data" | jq -r '.egress // empty')
+		match=$(printf '%s' "$data" | jq -r '.match // empty')
 
 		if [ -z "$egress" ]; then
 			echo '{"ok":false,"error":"必须选择出口"}'
 			exit 0
 		fi
-		if [ -z "$(printf '%s' "$data" | jq -r '.value | if type == "array" then join(" ") else . // "" end')" ]; then
+
+		# Older clients (and the acceptance script) send one selector side
+		# in `match` + `value`; fold it into the new per-side lists so the
+		# engine has a single representation to work with.
+		add_src=$(printf '%s' "$data" | jq -r '[.src[]?] + (if .match == "src" then [.value[]?] else [] end) | join(" ")')
+		add_dst=$(printf '%s' "$data" | jq -r '[.dst[]?] + (if .match == "dst" then [.value[]?] else [] end) | join(" ")')
+		add_dom=$(printf '%s' "$data" | jq -r '[.domain[]?] + (if .match == "domain" then [.value[]?] else [] end) | join(" ")')
+		file=$(printf '%s' "$data" | jq -r '.file // empty')
+		url=$(printf '%s' "$data" | jq -r '.url // empty')
+		iv=$(printf '%s' "$data" | jq -r '.url_interval // 3600')
+		case "$iv" in ''|*[!0-9]*) iv=3600 ;; esac
+
+		if [ -z "$add_src$add_dst$add_dom$file$url" ]; then
 			echo '{"ok":false,"error":"匹配内容不能为空"}'
 			exit 0
 		fi
@@ -311,12 +362,28 @@ call)
 		uci -q set "multilink.$name.label=$(printf '%s' "$data" | jq -r '.label // empty')"
 		uci -q set "multilink.$name.enabled=$(printf '%s' "$data" | jq -r 'if .enabled == false then "0" else "1" end')"
 		uci -q set "multilink.$name.family=$family"
-		uci -q set "multilink.$name.match=$match"
 		uci -q set "multilink.$name.egress=$egress"
 		uci -q set "multilink.$name.nexthop=$(printf '%s' "$data" | jq -r '.nexthop // empty')"
-		wm_json_list "$name" value "$(printf '%s' "$data" | jq -c '.value // []')"
+		uci -q set "multilink.$name.url_interval=$iv"
+
+		if [ -n "$file" ]; then uci -q set "multilink.$name.file=$file"; else uci -q delete "multilink.$name.file"; fi
+		if [ -n "$url" ]; then uci -q set "multilink.$name.url=$url"; else uci -q delete "multilink.$name.url"; fi
+
+		# Write the *folded* lists, not just the new fields: a legacy caller
+		# sends everything in match/value, and dropping it here is what made
+		# a freshly saved rule end up with no selector at all.
+		wm_json_list "$name" src "$(printf '%s' "$data" |
+			jq -c '[.src[]?] + (if .match == "src" then [.value[]?] else [] end)')"
+		wm_json_list "$name" dst "$(printf '%s' "$data" |
+			jq -c '[.dst[]?] + (if .match == "dst" then [.value[]?] else [] end)')"
+		wm_json_list "$name" domain "$(printf '%s' "$data" |
+			jq -c '[.domain[]?] + (if .match == "domain" then [.value[]?] else [] end)')"
+		# The folded legacy side lives in the new lists now.
+		uci -q delete "multilink.$name.match"
+		uci -q delete "multilink.$name.value"
 		uci commit multilink
 
+		wm_mark_dirty
 		printf '{"ok":true,"name":"%s"}\n' "$name"
 		;;
 
@@ -324,9 +391,7 @@ call)
 		name=$(printf '%s' "$input" | jq -r '.name // empty')
 		[ -n "$name" ] && uci -q delete "multilink.$name"
 		uci commit multilink
-		rm -f "$WM_APPLY_SIG"
-		# Priorities and tables are positional, so re-apply right away.
-		wm_apply
+		wm_mark_dirty
 		printf '{"ok":true}\n'
 		;;
 
@@ -369,8 +434,7 @@ call)
 		done
 
 		uci commit multilink
-		rm -f "$WM_APPLY_SIG"
-		wm_apply
+		wm_mark_dirty
 		echo '{"ok":true}'
 		;;
 
@@ -419,6 +483,22 @@ call)
 		echo '{"ok":true}'
 		;;
 
+	dial_session)
+		iface=$(printf '%s' "$input" | jq -r '.iface // empty')
+		action=$(printf '%s' "$input" | jq -r '.action // "reconnect"')
+		case "$iface" in
+			vwan[0-9]*) ;;
+			*) echo '{"ok":false,"error":"不是多拨生成的接口"}'; exit 0 ;;
+		esac
+
+		case "$action" in
+			up)   wm_dial_session_up "$iface" ;;
+			down) wm_dial_session_down "$iface" ;;
+			*)    wm_dial_session_down "$iface"; sleep 1; wm_dial_session_up "$iface" ;;
+		esac
+		printf '{"ok":true,"iface":"%s","action":"%s"}\n' "$iface" "$action"
+		;;
+
 	dial_clean)
 		wm_dial_clean
 		# Do NOT delete the dial signature here.  It only covers the dial
@@ -426,14 +506,12 @@ call)
 		# the daemon treat the next cycle as a config change and rebuild every
 		# session we just removed.  Pin it instead.
 		wm_dial_sig > "$WM_DIAL_SIG"
-		rm -f "$WM_APPLY_SIG"
-		wm_apply
+		wm_mark_dirty
 		echo '{"ok":true}'
 		;;
 
 	apply)
-		rm -f "$WM_APPLY_SIG"
-		wm_apply
+		wm_mark_dirty
 		printf '{"ok":true,"policy":%s,"balance":%s}\n' \
 			"$(wm_policy_sections | wc -l)" "$(wm_balance_members | wc -l)"
 		;;
