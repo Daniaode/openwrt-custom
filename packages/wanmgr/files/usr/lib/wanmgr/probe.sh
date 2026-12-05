@@ -21,6 +21,7 @@ wm_probe_ping() {
 
 	loss=$(printf '%s\n' "$out" | sed -n 's/.*, \([0-9][0-9]*\)% packet loss.*/\1/p' | tail -n 1)
 	rtt=$(printf '%s\n' "$out" | sed -n 's#.*round-trip min/avg/max = [0-9.]*/\([0-9.]*\)/.*#\1#p' | tail -n 1)
+	[ -n "$rtt" ] && rtt=$(printf "%.1f" "$rtt" 2>/dev/null)
 
 	echo "${loss:-100} ${rtt:-0}"
 }

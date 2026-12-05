@@ -112,8 +112,8 @@ function refresh() {
 }
 
 function openAdd() {
-	return callCandidates().then(function(list) {
-		list = (list || []).filter(function(c) { return !c.used; });
+	return callCandidates().then(function(r) {
+		var list = ((r && r.candidates) || []).filter(function(c) { return !c.used; });
 
 		if (list.length === 0) {
 			ui.addNotification(null, E('p', {}, [ '没有可添加的接口。请先在「网络 → 接口」里配置好 WAN。' ]), 'warning');

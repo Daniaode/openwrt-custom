@@ -24,7 +24,8 @@ wm_counter_get() {
 }
 
 wm_counter_set() {
-	printf '%s %s\n' "$2" "$3" > "$WM_RUN/c_$1_$2"
+	# args: wan, family, fail-count, ok-count
+	printf '%s %s\n' "$3" "$4" > "$WM_RUN/c_$1_$2"
 }
 
 # Emit one TSV line per family for one WAN.
@@ -73,7 +74,7 @@ wm_eval_family() {
 		return 0
 	fi
 
-	specs=$(config_get "$cfg" "probe$fam")
+	specs=$(config_get "$cfg" "probe${fam#v}")
 	if [ -z "$specs" ]; then
 		printf '%s\t%s\t%s\t%s\t%s\t%s\tnone\t0\t0\t%s\t%s\n' \
 			"$cfg" "$(wm_tab "$label")" "$iface" "$device" "$primary" "$fam" \
@@ -201,15 +202,19 @@ wm_cycle() {
 	done
 	wait
 
+	# The cycle wrote into the .new file; make it the live one before
+	# rendering, otherwise state.json is built from the previous cycle.
+	mv -f "$WM_TSV" "$WM_TSV_SAVE"
 	WM_TSV="$WM_TSV_SAVE"
 	wm_state_write
-	rm -f "$WM_TSV.new"
 
 	# P2 hook: rules are re-applied whenever the published state changed.
 	if [ -f /usr/lib/wanmgr/apply.sh ]; then
 		. /usr/lib/wanmgr/apply.sh
 		wm_apply
 	fi
+
+	[ -n "$WM_ONCE" ] && return 0
 
 	elapsed=$(( $(date +%s) - started ))
 	if [ "$elapsed" -lt "$WM_G_INTERVAL" ]; then
@@ -224,6 +229,10 @@ wm_cleanup() { :; }
 trap 'wm_cleanup; exit 0' INT TERM
 
 wm_ensure_run
+
+# --once runs a single cycle and exits; used by the test harness.
+[ "$1" = "--once" ] && { WM_ONCE=1; wm_cycle; exit 0; }
+
 while :; do
 	wm_cycle
 done

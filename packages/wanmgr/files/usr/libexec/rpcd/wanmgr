@@ -5,8 +5,10 @@
 # arguments as JSON on stdin and must print a JSON object.
 
 . /usr/share/libubox/jshn.sh
+. /lib/functions.sh
 . /usr/lib/wanmgr/common.sh
 . /usr/lib/wanmgr/detect.sh
+. /usr/lib/wanmgr/probe.sh
 
 wm_rows=""
 
@@ -109,7 +111,8 @@ call)
 		;;
 
 	candidates)
-		wm_detect_candidates
+		# rpcd replies must be JSON objects, a bare array is rejected.
+		printf '{"candidates":%s}\n' "$(wm_detect_candidates)"
 		;;
 
 	add)

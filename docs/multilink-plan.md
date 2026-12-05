@@ -423,3 +423,31 @@ ip link add veth1 type veth peer name veth1-isp ; ip link set veth1-isp netns is
 | mwan3 同开 | 规则互相覆盖 | mark 位与 rule 优先级硬隔离 |
 | 只有一条真线 | 聚合无法真机验 | netns 模拟 + 物理机后续实测 |
 | 频繁探测开销 | 多 WAN 时进程数上升 | 单进程循环内串行探测，不 per-WAN fork |
+
+---
+
+## 13. 实施记录
+
+### 13.1 环境约束（实测踩到的坑）
+
+| 约束 | 影响 | 处理 |
+|---|---|---|
+| 镜像里的 `jq` 编 译时**没有 ONIGURUMA** | `test()` / `match()` / `sub()` 全部不可用，直接报错 | 全部改用字符串切片与比较：`(.addr[0:5] != "fe80:")`、`(.iface[-1:] == "6")` |
+| `busybox ping` 的 `-i` 只收整数 | `-i 0.3` 报 `invalid number` | 固定 `-c 3 -i 1` |
+| rpcd 的 `call` 必须输出 **JSON 对象** | 返回裸数组时 `ubus call` 报 `Invalid argument` | 统一包一层 `{"candidates":[...]}` |
+| 自定义包放在 `package/custom/` 后，任何 `.config` 改动会触发依赖重编（jq / luci-base） | 迭代一次十几分钟 | 迭代期用 ipk 热装验证，最后再整体出镜像 |
+
+### 13.2 已确认的设计变更
+
+- **mwan3 从镜像中移除**，`luci-app-syncdial` 一并由本应用接管（第 4 页 Fork 其
+  macvlan + PPPoE 逻辑，去掉 `mwan3 status` 与 `mwan_cfg_*` 依赖）。
+  这样 §2.3 的共存复杂度不再需要，规则层不需要给 mwan3 让位。
+- 聚合确认按**连接**分发（用户已确认）。
+
+### 13.3 P1 完成情况
+
+- 后端 `wanmgr`：UCI 读写、netifd 接口发现、v4/v6 分族探测、去抖、状态 JSON
+- 页面 1：添加 WAN（候选列表）、链路检测弹窗（ping / dns / arp + 单次测试）、
+  实时状态灯（绿/橙/红/灰）、每 3 秒刷新
+- VM 实测：探测 `ok 0% 15.9ms`；指向黑洞地址后按阈值转 `fail`；恢复后转回 `ok`；
+  守护进程周期推进正常
