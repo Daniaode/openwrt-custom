@@ -83,13 +83,18 @@ mwan3 的上游文件一个都不改。
 策略路由命中即终止，**不会**走到聚合；聚合只在没有策略命中时生效。
 这就是「优先匹配策略路由」的实现方式，不靠配置顺序约定。
 
-### 2.3 与 mwan3 共存
+### 2.3 与 mwan3 共存（已作废）
 
-- wanmgr 启动时检查 `mwan3` 是否 enabled：
-  - 未启用 → 正常
-  - 已启用 → 只记一条 warning 到状态 JSON，页面顶部显示「mwan3 正在运行，可能与聚合冲突」，
-    **不自动停用**（多拨场景需要它）
-- 两者规则优先级已隔离，同开时：策略 > 聚合 > mwan3 默认规则。
+原方案是让 mwan3 与 wanmgr 共存并隔离 mark / 优先级。实际实施时改为**直接把 mwan3
+从镜像里移除**，理由见 §14.1：
+
+- 「多拨场景需要 mwan3」这个前提不成立 —— syncdial 对 mwan3 的依赖只有写
+  `/etc/config/mwan3` 和读状态显示两处，拨号本体（macvlan + PPPoE）与 mwan3 无关；
+- 两套东西都要维护 `ip rule` / `ip route table`，共存意味着长期维护一张优先级对齐表，
+  收益是零；
+- 用户最早报的问题（升级后 mwan3 配置被 uci-defaults 无条件覆盖）只有移除才能根治。
+
+所以当前固件里：策略（900+i）> 聚合（950）> main（32766），没有第三套规则参与。
 
 ---
 
@@ -376,7 +381,7 @@ table inet wanmgr {
 | 12 | 聚合故障 | down 掉 wan2，20s 内新连接全部走 wan1，存量流被清理 |
 | 13 | 聚合回切 | wan2 恢复，30s 后新连接重新按 2:1 分发 |
 | 14 | 双栈 | v6 组只用有 v6 的成员，无 v6 成员时不生成规则 |
-| 15 | 共存 | mwan3 启用时页面提示，策略/聚合仍优先生效 |
+| 15 | 共存 | ~~mwan3 启用时页面提示~~ 已作废：mwan3 不再进镜像，无共存场景 |
 | 16 | 多拨 | syncdial 建的 wanb 出现在页面 1 可添加 |
 
 ### 10.2 测试台（VM 内，不依赖真实双线）
@@ -533,3 +538,54 @@ main 表，且 catch-all 会把「到 LAN 的包」也送进 WAN 表。
 
 **未验证**：真实 PPPoE 服务器下的多拨并发（VM 环境无 BRAS）；浏览器里的页面
 交互（只验证了静态资源可达、JS 语法、接口返回）。
+
+### 14.6 镜像改造：合并模块、移除 mwan3
+
+四个功能页合到菜单 **网络 → 多链路** 一个模块下，`mwan3` / `luci-app-mwan3` /
+`luci-app-syncdial` 从 `.config` 移除，`wanmgr` 接管全部四个能力。
+
+删除的仓库文件（源码级，不是 override）：
+
+| 文件 | 原因 |
+|---|---|
+| `packages/base-files-extra/91-mwan3-autoconf` | 只为 mwan3 存在 |
+| `packages/base-files-extra/97-mwan3-single` | 无条件整文件覆盖 `/etc/config/mwan3`，就是「升级丢配置」的元凶 |
+| `overrides/mwan3/etc/init.d/mwan3` | 与上游逐字节相同，无效 override |
+| `overrides/91-mwan3-autoconf`、`overrides/base-files/91-mwan3-autoconf` | 同上，三份内容重复 |
+
+`overrides/apply.sh` 里对应的 copy 段一并删除。
+
+`tools/install-packages.sh` 原来只往构建树里拷 uci-defaults，不删旧的 ——
+仓库里删掉的脚本仍会随固件下发。新增 prune 逻辑，用 `.repo-manifest` 记录
+本仓库上次装了哪些脚本，**只删清单内且仓库已不存在的**。
+
+> 第一版 prune 匹配了目录下所有 `[0-9][0-9]-*`，把上游 base-files 的
+> `50-root-passwd`（设 root 密码）也删了。改成清单匹配后不会再有这种误伤；
+> 被误删的文件已从打包产物还原并复查（510 字节，内容一致）。
+
+`wanmgr/Makefile` 补装 `/etc/sysctl.d/99-multilink.conf`（`fib_multipath_hash_policy=1`）。
+之前漏了，运行时守护进程每轮会自己写这个值，所以功能不受影响，但重启后守护进程
+没起来就会退回三层哈希。
+
+### 14.7 整机验收（升级后的 lede-openwrt，172.16.99.178）
+
+用 `sysupgrade -v` 直接升级（不加 `-n`，保留配置），不是换盘。
+
+| 项 | 结果 |
+|---|---|
+| 镜像 sha256 校验 | 与构建产物一致 `a2ac4de4…` |
+| 版本串 | `r8201-0185dc581`，与 `version.buildinfo` 一致 |
+| 包清单 | 573 包；wanmgr / luci-app-multilink 在，mwan3 / luci-app-mwan3 / luci-app-syncdial 不在 |
+| 根目录 | `/etc/init.d/mwan3`、mwan3 菜单 JSON 不存在；`/etc/uci-defaults` 无 mwan3 脚本 |
+| opkg 数据库 | `status` 573 条 `Package:` 记录（完整） |
+| 守护进程 | 主进程 + 子进程在跑，`S95wanmgr` 已注册，`state.json` 时间戳持续递增 |
+| rpcd | `ubus call wanmgr status` 返回分族状态 JSON（v4 ok / v6 none） |
+| 静态资源 | 四个页面 JS 经 uhttpd 返回 8725 / 5567 / 4580 / 6340 字节 |
+| 策略路由 | dst 1.1.1.1 → 规则 `900: to 1.1.1.1 lookup 1000`，表 1000 有默认路由，`ip route get` 命中 table 1000；8.8.8.8 仍走 main |
+| 清理 | 删规则后 900 规则与表 1000 全部回收，main 表三条不变 |
+| 配置保留 | 升级后 `/etc/config/multilink` 保留（w1 + probe4） |
+
+遗留：`/etc/config/mwan3` 作为孤儿文件被 sysupgrade 保留下来（配置保留机制不删文件），
+没有程序读它，不影响运行。
+
+**未验证**：真实 PPPoE BRAS 下的多拨并发；浏览器内的页面交互。
