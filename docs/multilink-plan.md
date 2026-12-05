@@ -589,3 +589,31 @@ main 表，且 catch-all 会把「到 LAN 的包」也送进 WAN 表。
 没有程序读它，不影响运行。
 
 **未验证**：真实 PPPoE BRAS 下的多拨并发；浏览器内的页面交互。
+
+### 14.8 双线测试台实测（netns，聚合分发 / 故障 / 回切）
+
+单 WAN 的 VM 上用 netns 造两个「运营商」（拓扑见 `tools/netns-balance-test.sh`
+文件头注释）。四个坑都实际踩过，已写进脚本注释：
+
+| 坑 | 现象 | 处理 |
+|---|---|---|
+| `rp_filter` 有效值 = max(all, iface) | 只改 vw1/vw2 无效，回程包按 main 表反查指向 eth1 被丢，SYN 发得出去收不回来 | 同时改 `net.ipv4.conf.all.rp_filter` |
+| `wm_gw4` 只读 main 表 | veth WAN 没有默认路由 → 读不到网关 → 聚合成员被跳过 | 加高 metric 默认路由（metric 900/901，真实默认 metric 0 仍优先） |
+| fw4 不认未入 zone 的设备 | br-lan → vw1 被 forward 策略丢弃 | 测试期把两个 veth 加进 lan zone，不在 fw4 上开口子 |
+| 接口 down/up 后静态路由不恢复 | 回切阶段看起来「聚合没恢复」，其实是网关读不到 | 恢复 link 后补回 metric 路由 |
+
+**实测数据**（60 条并发 curl，nft 在 forward 钩子按 `ct state new` 计数，
+即只统计握手前的包，反映新连接的分发）：
+
+| 阶段 | vw1 | vw2 | 结论 |
+|---|---|---|---|
+| 正常，权重 2:1 | 59 | 28 | 2.11 : 1 ✓ |
+| 断开 vw2，等 20s | 119（+60） | 28（+0） | 新连接全部走 vw1，配置面同时收敛为单 nexthop ✓ |
+| 恢复 vw2，等 30s | 176（+57） | 60（+32） | multipath 恢复，1.78 : 1 ✓ |
+
+单条请求 `http_code: 200`，说明整条 LAN → 聚合 → 运营商 → 回程链路通。
+
+测试后已按 `tools/netns-balance-teardown.sh` 收尾：netns / veth / nft 表全部清除，
+zone 成员移除，`rp_filter` 恢复 1，主路由表 3 条不变，`multilink` 只剩 w1。
+
+**仍未覆盖**：真实 PPPoE BRAS 下的多拨并发；浏览器内的页面交互。
