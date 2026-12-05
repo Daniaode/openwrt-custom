@@ -44,10 +44,8 @@ copy() {
 	echo "installed $(basename "$dst")"
 }
 
-# mwan3: gate the IPv6 route monitor on "an IPv6 mwan3 interface is enabled"
-# instead of "ip6tables exists".
-copy "$SRC/mwan3/etc/init.d/mwan3" \
-     "$TOPDIR/feeds/packages/net/mwan3/files/etc/init.d/mwan3"
+# mwan3 is not part of this image any more; multi-WAN lives in wanmgr.
+# The init.d override that used to live here was removed with it.
 
 # open-vm-tools: send logs to syslog at warning level instead of writing
 # 5 MB debug files into tmpfs.

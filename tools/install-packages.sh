@@ -38,10 +38,32 @@ cp -a "$SRC/packages/adguardhome/." "$TOP/package/adguardhome/"
 UD="$TOP/package/base-files/files/etc/uci-defaults"
 KD="$TOP/package/base-files/files/lib/upgrade/keep.d"
 mkdir -p "$UD" "$KD"
+# Prune first: a script deleted from the repo must also leave the tree,
+# otherwise the image keeps running it after the feature is gone.
+#
+# Only names this repo installed last run are considered.  The directory also
+# holds upstream base-files scripts (50-root-passwd and friends); deleting
+# those would silently reset the root password.
+MAN="$UD/.repo-manifest"
+if [ -f "$MAN" ]; then
+	while read -r n; do
+		[ -n "$n" ] || continue
+		[ -f "$SRC/packages/base-files-extra/$n" ] || {
+			echo "pruning stale uci-default $n"
+			rm -f "$UD/$n"
+		}
+	done < "$MAN"
+fi
 for f in "$SRC"/packages/base-files-extra/[0-9][0-9]-*; do
 	[ -f "$f" ] || continue
 	cmp -s "$f" "$UD/$(basename "$f")" || { cp -f "$f" "$UD/$(basename "$f")"; chmod 755 "$UD/$(basename "$f")"; }
 done
+# Remember what we own, for the next run's pruning.
+for f in "$SRC"/packages/base-files-extra/[0-9][0-9]-*; do
+	[ -f "$f" ] || continue
+	basename "$f"
+done > "$MAN"
+
 for f in "$SRC"/packages/base-files-extra/keep.d/*; do
 	[ -f "$f" ] || continue
 	cp -f "$f" "$KD/$(basename "$f")"

@@ -49,6 +49,9 @@ define Package/wanmgr/install
 	$(INSTALL_DIR) $(1)/usr/lib/wanmgr
 	$(INSTALL_DATA) ./files/usr/lib/wanmgr/*.sh $(1)/usr/lib/wanmgr/
 
+	$(INSTALL_DIR) $(1)/etc/sysctl.d
+	$(INSTALL_CONF) ./files/etc/sysctl.d/99-multilink.conf $(1)/etc/sysctl.d/99-multilink.conf
+
 	$(INSTALL_DIR) $(1)/usr/libexec/rpcd
 	$(INSTALL_BIN) ./files/usr/libexec/rpcd/wanmgr $(1)/usr/libexec/rpcd/wanmgr
 endef
