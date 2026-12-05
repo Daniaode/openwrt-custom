@@ -2,7 +2,37 @@
 
 发版（打 tag / 传 release 资产）前逐条核对，全部勾上再发。
 
-## 本版（2026-12-05，测试版）—— v26-test1-20261205
+## 本版（2026-12-06）—— v27-20261206
+
+- [x] 检测条件弹窗：可拖动（表单已经超出居中的弹窗），Ping 目标和 DNS 域名都
+      可以加多个，每行独立「测试」；DNS 行以前没有测试按钮
+- [x] 策略路由拆成两侧：源地址/网段一栏；目的侧可同时用地址、域名、本地文件、
+      远程链接（带刷新间隔）。源和目的同时有内容时走 nftables 打标，
+      因为 `ip rule from` 表达不了「且只对某些目的地址」
+- [x] 远程链接的副本存 `/etc/multilink/remote/<规则>.txt`，拉取失败继续用旧副本
+- [x] 聚合页：成员手动添加/编辑/删除；权重下拉不再被整表刷新打断；
+      新增「自动刷新状态」开关
+- [x] 多拨页：说明「会话数 = 同时拨号的 PPPoE 会话数量」，会话表加
+      「重连 / 断开」；手动断开的会话记录在 `/var/run/wanmgr/hold`，
+      看门狗不再自动拨回去
+- [x] 空载优化：状态周期 5→10 秒，ICMP 30 秒一次，链路故障时自动回到 10 秒
+      节奏；路由下发改由 dirty 标记或探测结果变化触发；清理只遍历用过的表序号
+- [x] 精简：移除 `nlbwmon`、`luci-app-nlbwmon`、`luci-app-onliner`、
+      `luci-app-linkmon`、`luci-app-ramfree`、`luci-app-arpbind`
+      （`luci-app-oui` 被 `luci-mod-admin-full` 依赖，不能删）
+- [x] 新增 uci-defaults `98-wanmgr-defaults`：老配置 interval=5 且没有
+      probe_interval 时自动迁移到 10/30，已是其它值则不动
+
+修复的隐藏 bug（都是这轮才暴露）：
+- `ip rule del prio N` 只删一条，同一优先级的兄弟规则永远留在系统里
+- nft 的 set 元素必须用逗号分隔，之前用空格，**所有域名/文件规则的点集其实一直是空的**
+- 判断「列表里有没有域名」的 `break` 写在 `&&` 外面，恒为真，域名规则被当成纯地址处理
+
+验收：设备侧 pkg 15 / svc 7 / web 11 / policy 10 / balance 20 / dial 59，
+浏览器 36 项，全部 PASS=0 FAIL。空载 5/10/30 分钟采样见 release body。
+
+## 上一版（2026-12-05，测试版）—— v26-test1-20261205
+
 
 测试版，等手动验证后再定正式版号。
 
@@ -34,7 +64,7 @@
 验收：设备侧 pkg 15 / svc 7 / web 11 / policy 10 / balance 20 / dial 59，
 浏览器 22 项，全部 PASS=0 FAIL。
 
-## 上一版（2026-12-05，负载与转发优化）—— 已发布 v25-20261205
+## 上上一版（2026-12-05，负载与转发优化）—— 已发布 v25-20261205
 
 已发布：<https://github.com/Daniaode/openwrt-x86/releases/tag/v25-20261205>
 镜像 `ext4-combined.img.gz` sha256 `aba4cba5798574227155424fae8558310eb2a6b0fe26a8d2e3b27a8f3dc08613`，
