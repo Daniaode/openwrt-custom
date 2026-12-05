@@ -616,4 +616,52 @@ main 表，且 catch-all 会把「到 LAN 的包」也送进 WAN 表。
 测试后已按 `tools/netns-balance-teardown.sh` 收尾：netns / veth / nft 表全部清除，
 zone 成员移除，`rp_filter` 恢复 1，主路由表 3 条不变，`multilink` 只剩 w1。
 
-**仍未覆盖**：真实 PPPoE BRAS 下的多拨并发；浏览器内的页面交互。
+**仍未覆盖**：真实 PPPoE BRAS 下的多拨并发；浏览器内的页面交互（弹窗、表单提交）。
+
+### 14.9 一键验收（tools/verify-multilink.sh）
+
+设备侧脚本，刷完机直接在机器上跑，不再依赖人肉敲命令：
+
+```
+sh verify-multilink.sh            # 全部五个阶段
+sh verify-multilink.sh policy     # 单跑某个阶段
+NETNS=/tmp/netns-balance-test.sh sh verify-multilink.sh balance
+```
+
+| 阶段 | 检查内容 | 通过标准 |
+|---|---|---|
+| `pkg` | wanmgr / luci-app-multilink 及 7 个运行时依赖在；mwan3、luci-app-mwan3、luci-app-syncdial 不在；init.d、菜单 JSON、uci-defaults 无残留 | 全中 |
+| `svc` | 守护进程、rc.d 注册、state.json 连续两次 `ts` 递增、`ubus call wanmgr status` 返回分族 JSON | 全中 |
+| `web` | 四个 js 各 >1 KB 可取、菜单 JSON 含四子页并挂在 `admin/network/multilink`、rpc 方法可列举 | 全中 |
+| `policy` | 保存 → 自动下发 → 出口比对 → 删除 → 回收，前后主表条数不减少 | 全中 |
+| `balance` | 调 `tools/netns-balance-test.sh` | 测试台 rc=0 |
+
+**policy 阶段的三个教训**（都写进脚本注释了）：
+
+1. `policy_save` 只写 uci，真正下发由守护进程在**下一周期（≤5s）**完成，页面靠 5s 轮询
+   刷新生效状态。所以保存后必须等规则出现，不能立刻断言 —— 这就是 §10.2 里「commit 后
+   规则没即时生效」的成因，不是 bug。
+2. `ubus call` 的输出是带缩进的 JSON（`"ok": true`，冒号后有一个空格），写
+   `grep '"ok":true'` 会永远匹不上。用 `'"ok": *true'`。
+3. `ip route get` 不打印命中了哪张表，只能比对下一跳是否等于 `table N` 里的出口。
+
+**balance 阶段的两个教训**：
+
+1. `nft reset counters` 在设备上的 nft 1.1.6 里**静默失败**，计数不减，看起来像「剔除失败」。
+   改成两次快照相减，稳态数据立刻正确。
+2. 2:1 用「占比」而不是「比值」判定。vw2 样本量小，比值抖动 1.78 / 2.11 / 3.17 都正常，
+   占比稳定在 62–77%；1:1 是 50%、单边是 100%，用 53–85% 能干净地把两种情况判掉。
+3. 刚 apply 完的第一次连接可能碰上规则重装丢包（实测偶发 `http_code 000`），给 3 次机会
+   并记录第几次通过，连续失败才算问题。
+
+**整机实跑**（lede-openwrt，升级后配置保留的机器）：
+
+```
+== 阶段 all: PASS=44 FAIL=0 ==
+```
+
+其中 policy 阶段 `1s` 自动下发、主表 3→3 条不变；balance 阶段剔除 `14s`、回切 `6s`、
+正常态 `56:34`（vw1 占 62%）。跑完自动收尾，复查：netns 0 个、veth 0 个、nft 表已删、
+规则只剩 0/32766/32767、`table 100`/`1000` 皆空、主表 3 条、`rp_filter` 回 1、
+zone 设备清空、`multilink` 只剩 `w1`、守护进程在跑。
+
