@@ -310,9 +310,17 @@ async function main() {
 		// --- 5. 聚合页：成员表格 ------------------------------------------
 		await page.send('Page.navigate', { url: BASE + '/cgi-bin/luci/admin/network/multilink/balance' });
 		await waitFor(page, '(document.body&&document.body.innerText||"").indexOf("多链路 — 链路聚合") >= 0', 25000);
-		const hasMembers = await evalIn(page,
-			'Array.from(document.querySelectorAll("input[type=checkbox]")).length > 0');
-		hasMembers ? ok('聚合页渲染出成员勾选框') : bad('聚合页没有成员勾选框');
+		// 标题是同步渲染的，成员表格要等 wanmgr.wans 回来才有，所以必须等。
+		// 之前的写法一导航就数勾选框，rpc 稍慢就误报「没有成员」。
+		const hasMembers = await waitFor(page,
+			'Array.from(document.querySelectorAll("input[type=checkbox]")).length > 0', 20000);
+		if (hasMembers) {
+			ok('聚合页渲染出成员勾选框');
+		} else {
+			const why = await evalIn(page,
+				'((document.body&&document.body.innerText||"").replace(/\\s+/g," ")).slice(0,160)');
+			bad('聚合页没有成员勾选框：' + fmt(String(why)));
+		}
 
 		// --- 6. 多拨页：线路表单 ------------------------------------------
 		await page.send('Page.navigate', { url: BASE + '/cgi-bin/luci/admin/network/multilink/dial' });

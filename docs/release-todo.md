@@ -20,6 +20,9 @@
 - [x] 新增 `tools/browser-ui-test.js`（headless Chrome / CDP，无 npm 依赖）
 - [x] 新增 `tools/dial-no-bras-test.sh`（无 BRAS 的多拨结构测试）
 - [x] `verify-multilink.sh` 增加第 6 阶段 `dial`
+- [x] `browser-ui-test.js` 的聚合页断言原来一导航就数勾选框（标题是同步渲染的，
+      成员表要等 `wanmgr.wans` 回来），rpc 稍慢就误报「没有成员勾选框」。
+      改成等 20s 并在超时时打印页面正文，便于区分「真没 WAN」和「只是慢」
 - [x] 新增 uci-defaults `97-mwan3-config-clean`：sysupgrade 保留配置时
       `/etc/config/mwan3` 会作为孤儿留下（mwan3 已整体移除，无程序读取），
       首次开机自动清掉并备份到 `/etc/mwan3.config.orphan`；重装 mwan3 则不动
