@@ -43,10 +43,23 @@ wm_wan_zone() {
 # generates).  Dial apply is driven by this, so removing generated sections must
 # not look like a config change - otherwise the daemon dutifully regenerates
 # what was just cleaned.
+# Only the *dial* sections take part.  A plain `grep -E '\.(wan|v6)='` also
+# matches the generated multilink.vwanN sections, so the signature changed
+# every time those were written and each save triggered one extra rebuild --
+# which tears the sessions down and creates them again for no reason.
 wm_dial_sig() {
-	{ uci -q show multilink 2>/dev/null |
-		grep -E '=dial$|\.(wan|count|username|password|metric|v6)=' ; } |
-		md5sum
+	local list
+	list=$(wm_dial_sections | tr '\n' ' ')
+	[ -n "$list" ] || { echo none; return; }
+
+	# shellcheck disable=SC2086
+	uci -q show multilink 2>/dev/null | awk -v list="$list" '
+		BEGIN { n = split(list, a, " "); for (i = 1; i <= n; i++) keep[a[i]] = 1 }
+		{
+			split($0, p, "=")
+			split(p[1], q, ".")
+			if (keep[q[2]]) print
+		}' | md5sum
 }
 
 wm_dial_sections() {
@@ -311,7 +324,7 @@ wm_dial_watchdog() {
 		case "$c" in ''|*[!0-9]*) c=0 ;; esac
 
 		c=$((c + 1))
-		if [ "$c" -ge 4 ]; then
+		if [ "$c" -ge 3 ]; then
 			wm_log "dial: re-dialing $sec"
 			ifup "$sec" 2>/dev/null || ubus call network.interface."$sec" up >/dev/null 2>&1
 			c=0

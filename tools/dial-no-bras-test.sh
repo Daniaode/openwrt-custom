@@ -80,6 +80,16 @@ say "wd0 mac: $(cat /sys/class/net/wd0/address)"
 echo "== 2. dial_save：写配置并立刻下发 ==" | tee -a "$LOG"
 out=$(ubus call wanmgr dial_save "{\"data\":\"{\\\"name\\\":\\\"vtest_d1\\\",\\\"enabled\\\":true,\\\"wan\\\":\\\"vtest_w9\\\",\\\"count\\\":$COUNT,\\\"metric\\\":40,\\\"v6\\\":$([ "$V6" = 1 ] && echo true || echo false),\\\"username\\\":\\\"u\\\",\\\"password\\\":\\\"p\\\"}\"}" 2>&1)
 chk "dial_save 返回 ok" "printf '%s' \"\$out\" | grep -q '\"ok\": *true'"
+
+# dial_save 是同步下发的，但守护进程可能正好在跑自己的 dial_sync：它会先删掉
+# 生成物再按新配置重建，这个窗口里 uci 看不到段。等它稳定下来再断言。
+n=0
+while [ "$n" -lt 30 ]; do
+	[ "$(uci -q get network.mlv_1.name)" = "mlv1" ] &&
+	[ -n "$(uci -q get network.vwan1.proto)" ] && break
+	sleep 1; n=$((n + 1))
+done
+say "--- 等待生成段稳定：${n}s"
 chk "dial 段已写入" "[ \"\$(uci -q get multilink.vtest_d1)\" = dial ]"
 
 i=1

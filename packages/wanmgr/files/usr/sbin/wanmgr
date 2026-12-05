@@ -236,7 +236,9 @@ wm_probe_cycle() {
 	# state tick, a healthy one only every probe_interval.  Idle boxes stay
 	# quiet, and a failure is not stuck waiting a full interval to be
 	# confirmed three times.
-	if awk -F'\t' '$7 == "fail" || $7 == "warn" { found = 1 } END { exit !found }' "$WM_TSV" 2>/dev/null; then
+	# "none" with an empty address is how a PPPoE session that never came up
+	# looks; it deserves the fast cadence just as much as a failing ping.
+	if awk -F'\t' '$7 == "fail" || $7 == "warn" || ($7 == "none" && $11 == "无地址") { found = 1 } END { exit !found }' "$WM_TSV" 2>/dev/null; then
 		WM_PROBE_EVERY=1
 	else
 		WM_PROBE_EVERY=$WM_PROBE_EVERY_BASE

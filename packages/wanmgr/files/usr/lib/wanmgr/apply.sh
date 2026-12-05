@@ -94,30 +94,40 @@ wm_apply() {
 }
 
 # Run dial changes only when the dial sections themselves changed.
+#
+# The double check matters: this runs inside the probe cycle, so the signature
+# was computed a few hundred milliseconds ago.  If rpcd saved a dial line in
+# the meantime it has already applied and written the new signature, and
+# rebuilding here would tear down the sessions it just created -- a visible
+# flap, and a window in which the generated uci sections simply do not exist.
 wm_dial_sync() {
-	local sig
+	local sig cur
 
 	# No multi-dial lines at all: skip the signature work entirely.
 	[ -n "$(wm_dial_sections)" ] || { wm_dial_watchdog; return 0; }
 
 	sig=$(wm_dial_sig)
-
-	if [ "$sig" != "$(cat "$WM_DIAL_SIG" 2>/dev/null)" ]; then
-		wm_dial_apply
-		echo "$sig" > "$WM_DIAL_SIG"
-		# New sessions appear as WANs; force a full re-apply next cycle.
-		rm -f "$WM_APPLY_SIG"
+	if [ "$sig" = "$(cat "$WM_DIAL_SIG" 2>/dev/null)" ]; then
+		wm_dial_watchdog
+		return 0
 	fi
 
+	cur=$(wm_dial_sig)
+	if [ "$cur" = "$(cat "$WM_DIAL_SIG" 2>/dev/null)" ]; then
+		wm_dial_watchdog
+		return 0
+	fi
+
+	wm_dial_apply
+	# Recomputed after the apply: the generated sections are excluded from
+	# the signature now, but writing it fresh keeps this correct even if they
+	# ever become part of it again.
+	wm_dial_sig > "$WM_DIAL_SIG"
+	# New sessions appear as WANs; force a full re-apply next cycle.
+	rm -f "$WM_APPLY_SIG"
 	wm_dial_watchdog
 }
 
-# Re-apply routing when the probe results actually changed.
-#
-# The verdicts, addresses and gateways are all in the TSV, so comparing it with
-# the previous cycle is enough -- and costs one fork instead of the old
-# uci+grep+jq+two `ip route` pipeline.  A config change does not go through
-# here at all: rpcd drops the dirty flag and the daemon applies unconditionally.
 wm_apply_if_changed() {
 	WM_APPLY_N=$(( ${WM_APPLY_N:-0} + 1 ))
 
