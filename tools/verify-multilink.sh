@@ -11,6 +11,7 @@
 #   3 web      - 四个页面资源可达、菜单注册
 #   4 policy   - 建规则→生效→删规则→回收，且主表不受影响
 #   5 balance  - netns 双线测试台（分发 2:1 / 剔除 / 回切）
+#   6 dial     - 多拨结构测试（macvlan / pppoe / pppd / 看门狗 / 回收）
 #
 # 4 与 5 会临时改配置：4 建一条临时策略后立刻删掉，5 由测试台自行收尾
 # （机器上已有真实多链路配置时 5 会拒绝运行，除非 FORCE=1）。
@@ -18,6 +19,7 @@ set -u
 
 PHASE="${1:-}"
 NETNS="${NETNS:-/tmp/netns-balance-test.sh}"
+DIALTEST="${DIALTEST:-/tmp/dial-no-bras-test.sh}"
 FAIL=0
 PASS=0
 
@@ -168,14 +170,27 @@ phase_balance() {
 	fi
 }
 
+phase_dial() {
+	echo "== 6. 多拨结构（无 BRAS）=="
+	if [ ! -f "$DIALTEST" ]; then
+		echo "  SKIP  找不到 $DIALTEST（先拷到机器上，或用 DIALTEST= 指定）"
+		return 0
+	fi
+	LOG=/tmp/dial-no-bras.log sh "$DIALTEST"
+	rc=$?
+	[ "$rc" -eq 0 ] && ok "多拨结构测试全部通过" \
+		|| bad "多拨结构测试失败（rc=$rc，详见 /tmp/dial-no-bras.log）"
+}
+
 case "$PHASE" in
 	1|pkg)     phase_pkg ;;
 	2|svc)     phase_svc ;;
 	3|web)     phase_web ;;
 	4|policy)  phase_policy ;;
 	5|balance) phase_balance ;;
-	"")        phase_pkg; echo; phase_svc; echo; phase_web; echo; phase_policy; echo; phase_balance ;;
-	*) echo "usage: $0 {pkg|svc|web|policy|balance}" >&2; exit 1 ;;
+	6|dial)    phase_dial ;;
+	"")        phase_pkg; echo; phase_svc; echo; phase_web; echo; phase_policy; echo; phase_balance; echo; phase_dial ;;
+	*) echo "usage: $0 {pkg|svc|web|policy|balance|dial}" >&2; exit 1 ;;
 esac
 
 echo ""

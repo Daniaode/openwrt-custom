@@ -421,7 +421,12 @@ call)
 
 	dial_clean)
 		wm_dial_clean
-		rm -f "$WM_DIAL_SIG" "$WM_APPLY_SIG"
+		# Do NOT delete the dial signature here.  It only covers the dial
+		# sections, not the generated ones, so a deleted signature would make
+		# the daemon treat the next cycle as a config change and rebuild every
+		# session we just removed.  Pin it instead.
+		wm_dial_sig > "$WM_DIAL_SIG"
+		rm -f "$WM_APPLY_SIG"
 		wm_apply
 		echo '{"ok":true}'
 		;;

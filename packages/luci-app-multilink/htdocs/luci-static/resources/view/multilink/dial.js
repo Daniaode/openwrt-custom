@@ -4,6 +4,21 @@
 'require ui';
 'require poll';
 
+
+// 这个 LuCI 的签名是 ui.showModal(title, children, ...classes)，第三个参数是
+// **class 名**而不是按钮数组。按老写法传 [btn1, btn2] 时 LuCI 会把
+// "[object HTMLButtonElement]" 塞进 classList.add()，抛 InvalidCharacterError，
+// 弹窗只建出空壳 —— 界面上看不出任何错，点按钮像没反应。
+// 所以按钮一律包进 .button-row 当内容传。
+function showForm(title, children, buttons) {
+	var body = (children || []).slice();
+
+	if (buttons && buttons.length)
+		body.push(E('div', { 'class': 'button-row' }, buttons));
+
+	return ui.showModal(title, body);
+}
+
 var callWans = rpc.declare({ object: 'wanmgr', method: 'wans' });
 var callList = rpc.declare({ object: 'wanmgr', method: 'dial_list' });
 var callSave = rpc.declare({ object: 'wanmgr', method: 'dial_save', params: [ 'data' ] });
@@ -115,7 +130,7 @@ function edit(l) {
 
 	if (wans.length === 0) f.wan.appendChild(E('option', { value: '' }, [ '（请先在第一页添加 WAN）' ]));
 
-	ui.showModal(l.name ? '编辑多拨线路' : '新建多拨线路', [
+	showForm(l.name ? '编辑多拨线路' : '新建多拨线路', [
 		E('div', { 'class': 'cbi-section' }, [
 			E('p', {}, [ '承载网口 ', f.wan, ' 启用 ', f.enabled ]),
 			E('p', {}, [ '会话数 ', f.count, '   起始跃点 ', f.metric ]),

@@ -4,6 +4,21 @@
 'require ui';
 'require poll';
 
+
+// 这个 LuCI 的签名是 ui.showModal(title, children, ...classes)，第三个参数是
+// **class 名**而不是按钮数组。按老写法传 [btn1, btn2] 时 LuCI 会把
+// "[object HTMLButtonElement]" 塞进 classList.add()，抛 InvalidCharacterError，
+// 弹窗只建出空壳 —— 界面上看不出任何错，点按钮像没反应。
+// 所以按钮一律包进 .button-row 当内容传。
+function showForm(title, children, buttons) {
+	var body = (children || []).slice();
+
+	if (buttons && buttons.length)
+		body.push(E('div', { 'class': 'button-row' }, buttons));
+
+	return ui.showModal(title, body);
+}
+
 var callWans = rpc.declare({ object: 'wanmgr', method: 'wans' });
 var callCandidates = rpc.declare({ object: 'wanmgr', method: 'candidates' });
 var callAdd = rpc.declare({ object: 'wanmgr', method: 'add', params: [ 'iface' ] });
@@ -134,7 +149,7 @@ function openAdd() {
 			]);
 		});
 
-		ui.showModal('添加 WAN', [
+		showForm('添加 WAN', [
 			E('p', {}, [ '从 netifd 已有的接口里选择一个。IPv6 会自动跟随同名接口检测。' ]),
 			E('table', { 'class': 'table' }, [
 				E('tr', { 'class': 'tr table-titles' }, [
@@ -209,7 +224,7 @@ function openProbe(w) {
 		}, [ '测试' ]);
 	}
 
-	ui.showModal('链路检测 — ' + (w.label || w.name), [
+	showForm('链路检测 — ' + (w.label || w.name), [
 		E('div', { 'class': 'cbi-section' }, [
 			E('label', {}, [ '名称 ', f.label ]),
 			E('p', { style: 'color:#666' }, [

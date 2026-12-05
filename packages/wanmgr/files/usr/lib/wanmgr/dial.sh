@@ -39,6 +39,16 @@ wm_wan_zone() {
 	done
 }
 
+# Signature of the dial *configuration* only (never of the sections this code
+# generates).  Dial apply is driven by this, so removing generated sections must
+# not look like a config change - otherwise the daemon dutifully regenerates
+# what was just cleaned.
+wm_dial_sig() {
+	{ uci -q show multilink 2>/dev/null |
+		grep -E '=dial$|\.(wan|count|username|password|metric|v6)=' ; } |
+		md5sum
+}
+
 wm_dial_sections() {
 	uci -q show multilink 2>/dev/null |
 		sed -n 's/^multilink\.\([^.=]*\)=dial$/\1/p'
@@ -233,15 +243,20 @@ wm_dial_apply() {
 # Re-dial sessions that are down.  Called from the daemon loop; the counter
 # keeps a flapping pppd from being poked every single cycle.
 wm_dial_watchdog() {
-	local sec dev c file
+	local sec up c file
 
 	[ -n "$(wm_dial_ifaces)" ] || return 0
 
 	for sec in $(wm_dial_ifaces); do
-		dev=$(wm_iface_device "$sec")
 		file="$WM_RUN/d_$sec"
 
-		if [ -n "$dev" ] && [ -d "/sys/class/net/$dev" ]; then
+		# Judge the *session*, not the device.  The macvlan stays in the
+		# kernel even when the PPPoE session behind it is dead, so watching
+		# /sys/class/net would consider a session healthy forever and never
+		# re-dial one whose BRAS was down at boot.  netifd marks such an
+		# interface disabled and does not retry on its own.
+		up=$(ubus call "network.interface.$sec" status 2>/dev/null | jq -r '.up // false')
+		if [ "$up" = "true" ]; then
 			rm -f "$file"
 			continue
 		fi
@@ -253,7 +268,7 @@ wm_dial_watchdog() {
 		c=$((c + 1))
 		if [ "$c" -ge 4 ]; then
 			wm_log "dial: re-dialing $sec"
-			ifup "$sec" 2>/dev/null
+			ifup "$sec" 2>/dev/null || ubus call network.interface."$sec" up >/dev/null 2>&1
 			c=0
 		fi
 		echo "$c" > "$file"

@@ -97,7 +97,7 @@ wm_apply() {
 wm_dial_sync() {
 	local sig
 
-	sig=$( { uci -q show multilink | grep -E '=dial$|\.(wan|count|username|password|metric|v6)=' ; } 2>/dev/null | md5sum)
+	sig=$(wm_dial_sig)
 
 	if [ "$sig" != "$(cat "$WM_DIAL_SIG" 2>/dev/null)" ]; then
 		wm_dial_apply

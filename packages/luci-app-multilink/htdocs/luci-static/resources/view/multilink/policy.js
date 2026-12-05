@@ -4,6 +4,21 @@
 'require ui';
 'require poll';
 
+
+// 这个 LuCI 的签名是 ui.showModal(title, children, ...classes)，第三个参数是
+// **class 名**而不是按钮数组。按老写法传 [btn1, btn2] 时 LuCI 会把
+// "[object HTMLButtonElement]" 塞进 classList.add()，抛 InvalidCharacterError，
+// 弹窗只建出空壳 —— 界面上看不出任何错，点按钮像没反应。
+// 所以按钮一律包进 .button-row 当内容传。
+function showForm(title, children, buttons) {
+	var body = (children || []).slice();
+
+	if (buttons && buttons.length)
+		body.push(E('div', { 'class': 'button-row' }, buttons));
+
+	return ui.showModal(title, body);
+}
+
 var callWans = rpc.declare({ object: 'wanmgr', method: 'wans' });
 var callList = rpc.declare({ object: 'wanmgr', method: 'policy_list' });
 var callSave = rpc.declare({ object: 'wanmgr', method: 'policy_save', params: [ 'data' ] });
@@ -109,7 +124,7 @@ function edit(r) {
 
 	if (wans.length === 0) f.egress.appendChild(E('option', { value: '' }, [ '（请先在第一页添加 WAN）' ]));
 
-	ui.showModal((r.name ? '编辑策略' : '新建策略'), [
+	showForm((r.name ? '编辑策略' : '新建策略'), [
 		E('div', { 'class': 'cbi-section' }, [
 			E('p', {}, [ '名称 ', f.label ]),
 			E('p', {}, [ '协议族 ', f.family, ' 启用 ', f.enabled ]),
