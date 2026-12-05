@@ -20,10 +20,12 @@ wm_iface_device() {
 
 	[ -n "$ifn" ] || { echo ""; return; }
 
-	d=$(uci -q get "network.$ifn.device" 2>/dev/null)
-	[ -n "$d" ] || d=$(ubus call "network.interface.$ifn" status 2>/dev/null | jq -r '.l3_device // empty' 2>/dev/null)
+	# l3_device first: for PPPoE the uci "device" option is the *underlying*
+	# port, while the address actually lives on pppoe-<name>.
+	d=$(ubus call "network.interface.$ifn" status 2>/dev/null | jq -r '.l3_device // empty' 2>/dev/null)
 	[ -n "$d" ] || d=$(ubus call network.interface dump 2>/dev/null |
 		jq -r --arg i "$ifn" '.interface[] | select(.interface==$i) | .l3_device // empty' 2>/dev/null)
+	[ -n "$d" ] || d=$(uci -q get "network.$ifn.device" 2>/dev/null)
 
 	echo "$d"
 }
@@ -73,4 +75,81 @@ wm_is_ethernet_dev() {
 	esac
 	[ -d "/sys/class/net/$dev" ] && return 0
 	return 1
+}
+
+# --- configuration access -------------------------------------------------
+# Plain uci reads so helpers work even when no config_load has happened.
+wm_conf_get() { uci -q get "multilink.$1.$2" 2>/dev/null; }
+
+# --- live state -----------------------------------------------------------
+# Per-family status of one WAN as recorded by the last probe cycle:
+# ok | warn | fail | none
+wm_state_status() {
+	local w="$1" f="$2"
+	[ -f "$WM_STATE" ] || { echo none; return; }
+	jq -r --arg n "$w" --arg f "$f" \
+		'(.wans[]? | select(.name == $n) | .families[$f].status) // "none"' \
+		"$WM_STATE" 2>/dev/null || echo none
+}
+
+wm_state_up() {
+	local w="$1" f="$2" dev="$3"
+	[ -n "$dev" ] || { echo 0; return; }
+	case "$(wm_state_status "$w" "$f")" in
+		fail) echo 0; return ;;
+	esac
+	# No probe configured is not evidence of a broken link; trust the address.
+	if [ "$f" = v6 ]; then [ -n "$(wm_addr6 "$dev")" ] && echo 1 || echo 0
+	else [ -n "$(wm_addr4 "$dev")" ] && echo 1 || echo 0
+	fi
+}
+
+# Route spec for an egress WAN, ready to append to "ip route replace default".
+# Prints "via <gw> dev <dev>" or "dev <dev>" (point-to-point links have no gw).
+wm_route_spec() {
+	local w="$1" f="$2" dev gw
+
+	dev=$(wm_conf_get "$w" device)
+	[ -n "$dev" ] || return 1
+	[ -d "/sys/class/net/$dev" ] || return 1
+
+	if [ "$f" = v6 ]; then gw=$(wm_gw6 "$dev"); else gw=$(wm_gw4 "$dev"); fi
+	if [ -n "$gw" ]; then echo "via $gw dev $dev"; else echo "dev $dev"; fi
+}
+
+# --- guarded destructive helpers -----------------------------------------
+# "ip route flush table 0" wipes *every* IPv4 table, including main and local.
+# A single empty variable in a flush call is therefore enough to unroute the
+# box, so every table id goes through this guard.
+wm_flush_table() {
+	local t="$1" fam="$2"
+
+	case "$t" in ''|*[!0-9]*) wm_log "refusing to flush table '$t'"; return 1 ;; esac
+	[ "$t" -ge 1 ] 2>/dev/null || { wm_log "refusing to flush table $t"; return 1; }
+	[ "$t" -le 4095 ] 2>/dev/null || { wm_log "refusing to flush table $t"; return 1; }
+
+	# 253/254/255 are the kernel-reserved "default", "main" and "local"
+	# tables.  Flushing them unroutes the whole box.
+	case "$t" in
+		253|254|255) wm_log "refusing to flush reserved table $t"; return 1 ;;
+	esac
+
+	if [ "$fam" = 6 ]; then
+		ip -6 route flush table "$t" 2>/dev/null
+	else
+		ip -4 route flush table "$t" 2>/dev/null
+	fi
+}
+
+wm_del_rule() {
+	local prio="$1" fam="$2"
+
+	case "$prio" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$prio" -ge 1 ] 2>/dev/null || return 1
+
+	if [ "$fam" = 6 ]; then
+		ip -6 rule del prio "$prio" 2>/dev/null
+	else
+		ip -4 rule del prio "$prio" 2>/dev/null
+	fi
 }

@@ -208,10 +208,16 @@ wm_cycle() {
 	WM_TSV="$WM_TSV_SAVE"
 	wm_state_write
 
-	# P2 hook: rules are re-applied whenever the published state changed.
-	if [ -f /usr/lib/wanmgr/apply.sh ]; then
-		. /usr/lib/wanmgr/apply.sh
-		wm_apply
+	# Routing follows the published state, but only when it changed.
+	. /usr/lib/wanmgr/apply.sh
+	wm_dial_sync
+	wm_apply_if_changed
+
+	# DNS answers rotate; refresh the domain sets every 30 minutes.
+	now=$(date +%s)
+	if [ $((now - ${WM_RESOLVE_TS:-0})) -ge 1800 ]; then
+		WM_RESOLVE_TS=$now
+		wm_policy_refresh_domains 2>/dev/null
 	fi
 
 	[ -n "$WM_ONCE" ] && return 0
@@ -229,6 +235,8 @@ wm_cleanup() { :; }
 trap 'wm_cleanup; exit 0' INT TERM
 
 wm_ensure_run
+. /usr/lib/wanmgr/apply.sh
+wm_apply_start
 
 # --once runs a single cycle and exits; used by the test harness.
 [ "$1" = "--once" ] && { WM_ONCE=1; wm_cycle; exit 0; }

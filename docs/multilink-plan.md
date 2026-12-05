@@ -451,3 +451,85 @@ ip link add veth1 type veth peer name veth1-isp ; ip link set veth1-isp netns is
   实时状态灯（绿/橙/红/灰）、每 3 秒刷新
 - VM 实测：探测 `ok 0% 15.9ms`；指向黑洞地址后按阈值转 `fail`；恢复后转回 `ok`；
   守护进程周期推进正常
+
+---
+
+## 14. P2/P3/P4 实施记录
+
+### 14.1 结构变更：合并为单一模块
+
+四个功能页收进同一个菜单 `网络 → 多链路`，作为四个子页：
+
+| 页 | 路径 | 职责 |
+|---|---|---|
+| WAN 与链路检测 | `multilink/wan` | 接口发现、分族探测、状态灯 |
+| 策略路由 | `multilink/policy` | 源/目的/域名 → 指定出口 |
+| 链路聚合 | `multilink/balance` | 按连接分发、权重、故障剔除 |
+| 多线多拨 | `multilink/dial` | macvlan + PPPoE 多会话 |
+
+`luci-app-syncdial` 与 `mwan3` 从镜像移除，原 syncdial 的 macvlan + PPPoE 逻辑
+并入 `wanmgr` 的 `dial.sh`。因此 §2.3 的 mwan3 共存隔离（mark 位、规则优先级
+错开）不再需要。
+
+### 14.2 路由实现
+
+| 用途 | 表号 | 规则优先级 |
+|---|---|---|
+| 策略路由 v4 | 1000 + i | 900 + i |
+| 策略路由 v6 | 1100 + i | 900 + i |
+| 聚合 v4 | 100 | 950（`iif <lan>`） |
+| 聚合 v6 | 106 | 950 |
+| LAN 例外 | — | 800 + i，`to <lan cidr> lookup main` |
+
+分发方式：`table 100` 放 multipath default，`net.ipv4.fib_multipath_hash_policy=1`
+让内核按 **五元组** 哈希，即按连接分发。IPv6 的内核哈希策略不可调，仍按三层。
+
+聚合规则用 `iif <lan 设备>` 而不是 catch-all，理由：路由器自身流量应留在
+main 表，且 catch-all 会把「到 LAN 的包」也送进 WAN 表。
+
+### 14.3 严重 bug：表号 253/254/255 是内核保留表
+
+第一版策略表用了 `200 + i`（i = 0..59）。区间覆盖了 253/254/255，而这三个
+是内核保留的 `default` / `main` / `local` 表。清理循环里的
+`ip -4 route flush table 254` 等于 **清空 main 表**，255 清空 local 表，
+结果整机 IPv4 路由全灭（`ping` 报 Network unreachable，IPv6 仍正常）。
+
+定位过程：逐函数跑并比对 `ip -4 route | wc -l`，fail-fast 显示
+`DROPPED after policy_clean`；再看 `/proc/net/route` 只剩表头，确认是真实清空。
+
+修复：
+1. 表号整体上移到 1000/1100 区间；
+2. 所有 flush 统一走 `wm_flush_table`，拒绝表号 0、253、254、255 和 >4095，
+   空变量也不会再拼出 `table` 空参；
+3. 加 `wm_selfcheck_routes`：main 表丢了默认路由就请 netifd 重建。
+
+### 14.4 其他实现要点
+
+- **多拨幂等**：`wm_dial_apply` 先 `wm_dial_remove_generated` 再创建，重复应用
+  不会产生重复的 firewall 成员或重复接口（第一版会，已修）。
+- **多拨状态**：会话的 up 以 netifd 为准，不用设备存在性判断——PPPoE 未连上时
+  macvlan 仍然存在，按设备判断会全部显示「在线」。
+- **清理与成员**：删除 WAN 时同步删掉引用它的聚合成员；清空多拨时保留用户为
+  vwan 配置的聚合成员（重新创建后同名，仍有效）。
+- **域名规则**：nft 集合 + fwmark，优先于聚合规则；每 30 分钟重解析一次，
+  由守护进程计时，不写 crontab。
+- **防火墙**：有聚合成员或策略时才确保 wan zone 的 `masq` / `mtu_fix` 为 1，
+  只开不关。
+
+### 14.5 虚拟机验收（lede-openwrt，172.16.99.177）
+
+| 项 | 方法 | 结果 |
+|---|---|---|
+| 接口发现 | `ubus call wanmgr candidates` | 正确列出 wan，标记默认路由 |
+| 分族探测 | 黑洞目标 / 正常目标 | fail ↔ ok 按阈值切换 |
+| 策略路由 | dst 1.1.1.1 → w2 | `ip route get 1.1.1.1` = mlvtest / table 1000 |
+| 策略不影响其它 | `ip route get 8.8.8.8` | eth1 / main |
+| 聚合 | w1:w2 = 2:1 | table 100 双 nexthop 带权重，`iif br-lan` 命中 |
+| 策略优先于聚合 | 1.1.1.1 从 LAN 发起 | 仍走 table 1000（900 < 950） |
+| 故障剔除 | 停掉成员 | 成员从 multipath 移除 |
+| 多拨生成 | count=2 | mlv1/mlv2 + vwan1/vwan2，MAC 递增，firewall 去重 |
+| 多拨幂等 | `dial_apply` 连跑两次 | 接口数仍为 2，firewall 无重复 |
+| 清理 | dial_remove / policy_remove / 空聚合 | 规则、表、nft 全部回收，主表完好 |
+
+**未验证**：真实 PPPoE 服务器下的多拨并发（VM 环境无 BRAS）；浏览器里的页面
+交互（只验证了静态资源可达、JS 语法、接口返回）。

@@ -13,7 +13,7 @@ define Package/wanmgr
   SECTION:=net
   CATEGORY:=Network
   TITLE:=Multi-WAN manager: link probe, policy routing, load balancing
-  DEPENDS:=+jq +ip-full +iputils-arping +curl +kmod-macvlan
+  DEPENDS:=+jq +ip-full +iputils-arping +curl +kmod-macvlan +nftables-json +kmod-pppoe +ppp-mod-pppoe
   PKGARCH:=all
 endef
 

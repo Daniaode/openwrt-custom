@@ -3,13 +3,21 @@
 		"description": "Grant access to multi-WAN management",
 		"read": {
 			"ubus": {
-				"wanmgr": [ "status", "wans", "candidates" ]
+				"wanmgr": [
+					"status", "wans", "candidates",
+					"policy_list", "balance_get", "dial_list"
+				]
 			},
 			"uci": [ "multilink" ]
 		},
 		"write": {
 			"ubus": {
-				"wanmgr": [ "add", "update", "remove", "test" ]
+				"wanmgr": [
+					"add", "update", "remove", "test",
+					"policy_save", "policy_remove", "balance_save",
+					"dial_save", "dial_remove", "dial_apply", "dial_clean",
+					"apply"
+				]
 			},
 			"uci": [ "multilink" ]
 		}

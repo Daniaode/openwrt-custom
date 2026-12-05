@@ -9,6 +9,10 @@
 . /usr/lib/wanmgr/common.sh
 . /usr/lib/wanmgr/detect.sh
 . /usr/lib/wanmgr/probe.sh
+. /usr/lib/wanmgr/policy.sh
+. /usr/lib/wanmgr/balance.sh
+. /usr/lib/wanmgr/dial.sh
+. /usr/lib/wanmgr/apply.sh
 
 wm_rows=""
 
@@ -64,17 +68,60 @@ wm_wans_json() {
 }
 
 wm_next_name() {
-	local n=1
-	while uci -q get "multilink.w$n" >/dev/null 2>&1; do
+	local prefix="$1" n=1
+	while uci -q get "multilink.$prefix$n" >/dev/null 2>&1; do
 		n=$((n + 1))
 	done
-	echo "w$n"
+	echo "$prefix$n"
 }
 
 # Drop the whole option; add_list re-creates it.  `del_list` in a loop can
 # spin forever when the option is already gone, so delete it instead.
 wm_clear_lists() {
 	uci -q delete "multilink.$1.$2"
+}
+
+wm_sections_of() {
+	uci -q show multilink 2>/dev/null | sed -n "s/^multilink\.\([^.=]*\)=$1\$/\1/p"
+}
+
+wm_json_list() {
+	# $1 = section, $2 = option, $3 = JSON array (or newline separated string)
+	local sec="$1" opt="$2" arr="$3" v
+	uci -q delete "multilink.$sec.$opt"
+	for v in $(printf '%s' "$arr" | jq -r '.[]? // empty' 2>/dev/null); do
+		[ -n "$v" ] || continue
+		uci -q add_list "multilink.$sec.$opt=$v"
+	done
+}
+
+wm_policy_json() {
+	local sec out=""
+
+	for sec in $(wm_sections_of rule); do
+		out="$out{\"name\":\"$sec\",\"label\":\"$(wm_conf_get "$sec" label)\",\"enabled\":$([ "$(wm_conf_get "$sec" enabled)" = "0" ] && echo false || echo true),\"family\":\"$(wm_conf_get "$sec" family)\",\"match\":\"$(wm_conf_get "$sec" match)\",\"egress\":\"$(wm_conf_get "$sec" egress)\",\"nexthop\":\"$(wm_conf_get "$sec" nexthop)\",\"value\":[$(for v in $(wm_conf_get "$sec" value); do printf '"%s",' "$v"; done | sed 's/,$//')]},"
+	done
+
+	printf '[%s]\n' "${out%,}"
+}
+
+wm_dial_json() {
+	local sec out="" en c m v6 hp
+
+	for sec in $(wm_dial_sections); do
+		c=$(wm_conf_get "$sec" count); c=${c:-1}
+		m=$(wm_conf_get "$sec" metric); m=${m:-40}
+		[ "$(wm_conf_get "$sec" enabled)" = "0" ] && en=false || en=true
+		[ "$(wm_conf_get "$sec" v6)" = "1" ] && v6=true || v6=false
+		[ -n "$(wm_conf_get "$sec" password)" ] && hp=true || hp=false
+		out="$out{\"name\":\"$sec\",\"enabled\":$en,\"wan\":\"$(wm_conf_get "$sec" wan)\",\"count\":$c,\"metric\":$m,\"v6\":$v6,\"username\":\"$(wm_conf_get "$sec" username)\",\"has_password\":$hp},"
+	done
+
+	printf '[%s]\n' "${out%,}"
+}
+
+wm_reload() {
+	/etc/init.d/wanmgr reload >/dev/null 2>&1
 }
 
 case "$1" in
@@ -87,7 +134,18 @@ list)
   "add": { "iface": "str" },
   "update": { "data": "str" },
   "remove": { "name": "str" },
-  "test": { "device": "str", "family": "str", "type": "str", "target": "str" }
+  "test": { "device": "str", "family": "str", "type": "str", "target": "str" },
+  "policy_list": {},
+  "policy_save": { "data": "str" },
+  "policy_remove": { "name": "str" },
+  "balance_get": {},
+  "balance_save": { "data": "str" },
+  "dial_list": {},
+  "dial_save": { "data": "str" },
+  "dial_remove": { "name": "str" },
+  "dial_apply": {},
+  "dial_clean": {},
+  "apply": {}
 }
 EOF
 	;;
@@ -128,7 +186,7 @@ call)
 			exit 0
 		fi
 
-		name=$(wm_next_name)
+		name=$(wm_next_name w)
 		device=$(wm_iface_device "$iface")
 		primary=0
 		wm_is_primary_dev "$device" && primary=1
@@ -181,7 +239,7 @@ call)
 		uci commit multilink
 
 		# Make the change visible immediately instead of after the cycle.
-		/etc/init.d/wanmgr reload >/dev/null 2>&1
+		wm_reload
 
 		echo '{"ok":true}'
 		;;
@@ -196,7 +254,12 @@ call)
 		uci commit multilink
 		rm -f "$WM_RUN/c_${name}_v4" "$WM_RUN/c_${name}_v6" \
 		      "$WM_RUN/s_${name}_v4" "$WM_RUN/s_${name}_v6"
-		/etc/init.d/wanmgr reload >/dev/null 2>&1
+		# Members pointing at a deleted WAN must go too.
+		for m in $(wm_sections_of member); do
+			[ "$(wm_conf_get "$m" wan)" = "$name" ] && uci -q delete "multilink.$m"
+		done
+		uci commit multilink
+		wm_reload
 		echo '{"ok":true}'
 		;;
 
@@ -220,6 +283,154 @@ call)
 		printf '{"ok":%s,"verdict":"%s","loss":%s,"rtt":%s}\n' \
 			"$([ "$verdict" = "ok" ] && echo true || echo false)" \
 			"$verdict" "${loss:-0}" "${rtt:-0}"
+		;;
+
+	policy_list)
+		printf '{"rules":%s}\n' "$(wm_policy_json)"
+		;;
+
+	policy_save)
+		data=$(printf '%s' "$input" | jq -c '.data // empty | if type == "string" then fromjson else . end')
+		name=$(printf '%s' "$data" | jq -r '.name // empty')
+		match=$(printf '%s' "$data" | jq -r '.match // "dst"')
+		family=$(printf '%s' "$data" | jq -r '.family // "v4"')
+		egress=$(printf '%s' "$data" | jq -r '.egress // empty')
+
+		if [ -z "$egress" ]; then
+			echo '{"ok":false,"error":"必须选择出口"}'
+			exit 0
+		fi
+		if [ -z "$(printf '%s' "$data" | jq -r '.value | if type == "array" then join(" ") else . // "" end')" ]; then
+			echo '{"ok":false,"error":"匹配内容不能为空"}'
+			exit 0
+		fi
+
+		[ -n "$name" ] || name=$(wm_next_name r)
+
+		uci -q set "multilink.$name=rule"
+		uci -q set "multilink.$name.label=$(printf '%s' "$data" | jq -r '.label // empty')"
+		uci -q set "multilink.$name.enabled=$(printf '%s' "$data" | jq -r 'if .enabled == false then "0" else "1" end')"
+		uci -q set "multilink.$name.family=$family"
+		uci -q set "multilink.$name.match=$match"
+		uci -q set "multilink.$name.egress=$egress"
+		uci -q set "multilink.$name.nexthop=$(printf '%s' "$data" | jq -r '.nexthop // empty')"
+		wm_json_list "$name" value "$(printf '%s' "$data" | jq -c '.value // []')"
+		uci commit multilink
+
+		printf '{"ok":true,"name":"%s"}\n' "$name"
+		;;
+
+	policy_remove)
+		name=$(printf '%s' "$input" | jq -r '.name // empty')
+		[ -n "$name" ] && uci -q delete "multilink.$name"
+		uci commit multilink
+		rm -f "$WM_APPLY_SIG"
+		# Priorities and tables are positional, so re-apply right away.
+		wm_apply
+		printf '{"ok":true}\n'
+		;;
+
+	balance_get)
+		mem=""
+		for s in $(wm_sections_of member); do
+			mem="$mem{\"name\":\"$s\",\"wan\":\"$(wm_conf_get "$s" wan)\",\"weight\":$(wm_conf_get "$s" weight),\"enabled\":$([ "$(wm_conf_get "$s" enabled)" = "0" ] && echo false || echo true)},"
+		done
+		rep=$(wm_balance_report | awk 'BEGIN{ORS=""} {print (NR>1?",":"") $0}')
+
+		printf '{"enabled":%s,"members":[%s],"report":[%s]}\n' \
+			"$([ "$(wm_conf_get globals enabled)" = "0" ] && echo false || echo true)" \
+			"${mem%,}" "$rep"
+		;;
+
+	balance_save)
+		data=$(printf '%s' "$input" | jq -c '.data // empty | if type == "string" then fromjson else . end')
+
+		for s in $(wm_sections_of member); do uci -q delete "multilink.$s"; done
+
+		i=0
+		for wan in $(printf '%s' "$data" | jq -r '.members[]?.wan // empty'); do
+			w=$(printf '%s' "$data" | jq -r --argjson i "$i" '.members[$i].weight // 1')
+			i=$((i + 1))
+			[ -n "$wan" ] || continue
+			m="m_$wan"
+			uci -q set "multilink.$m=member"
+			uci -q set "multilink.$m.wan=$wan"
+			uci -q set "multilink.$m.weight=$w"
+			uci -q set "multilink.$m.enabled=1"
+		done
+
+		i=0
+		for wan in $(printf '%s' "$data" | jq -r '.disabled[]? // empty'); do
+			m="m_$wan"
+			uci -q set "multilink.$m=member"
+			uci -q set "multilink.$m.wan=$wan"
+			uci -q set "multilink.$m.weight=1"
+			uci -q set "multilink.$m.enabled=0"
+		done
+
+		uci commit multilink
+		rm -f "$WM_APPLY_SIG"
+		wm_apply
+		echo '{"ok":true}'
+		;;
+
+	dial_list)
+		printf '{"lines":%s,"sessions":%s}\n' "$(wm_dial_json)" "$(wm_dial_status)"
+		;;
+
+	dial_save)
+		data=$(printf '%s' "$input" | jq -c '.data // empty | if type == "string" then fromjson else . end')
+		name=$(printf '%s' "$data" | jq -r '.name // empty')
+		[ -n "$name" ] || name=$(wm_next_name d)
+
+		uci -q set "multilink.$name=dial"
+		uci -q set "multilink.$name.enabled=$(printf '%s' "$data" | jq -r 'if .enabled == false then "0" else "1" end')"
+		uci -q set "multilink.$name.wan=$(printf '%s' "$data" | jq -r '.wan // empty')"
+		uci -q set "multilink.$name.count=$(printf '%s' "$data" | jq -r '.count // 1')"
+		uci -q set "multilink.$name.metric=$(printf '%s' "$data" | jq -r '.metric // 40')"
+		uci -q set "multilink.$name.v6=$(printf '%s' "$data" | jq -r 'if .v6 == true then "1" else "0" end')"
+		uci -q set "multilink.$name.username=$(printf '%s' "$data" | jq -r '.username // empty')"
+
+		# An empty password field means "keep the stored one"; the UI never
+		# receives the secret back, only a has_password flag.
+		pw=$(printf '%s' "$data" | jq -r '.password // empty')
+		[ -n "$pw" ] && uci -q set "multilink.$name.password=$pw"
+
+		uci commit multilink
+		rm -f "$WM_DIAL_SIG"
+		wm_apply_start
+		printf '{"ok":true,"name":"%s"}\n' "$name"
+		;;
+
+	dial_remove)
+		name=$(printf '%s' "$input" | jq -r '.name // empty')
+		[ -n "$name" ] && uci -q delete "multilink.$name"
+		uci commit multilink
+		wm_dial_clean
+		rm -f "$WM_DIAL_SIG" "$WM_APPLY_SIG"
+		wm_apply_start
+		echo '{"ok":true}'
+		;;
+
+	dial_apply)
+		rm -f "$WM_DIAL_SIG" "$WM_APPLY_SIG"
+		wm_apply_start
+		wm_reload
+		echo '{"ok":true}'
+		;;
+
+	dial_clean)
+		wm_dial_clean
+		rm -f "$WM_DIAL_SIG" "$WM_APPLY_SIG"
+		wm_apply
+		echo '{"ok":true}'
+		;;
+
+	apply)
+		rm -f "$WM_APPLY_SIG"
+		wm_apply
+		printf '{"ok":true,"policy":%s,"balance":%s}\n' \
+			"$(wm_policy_sections | wc -l)" "$(wm_balance_members | wc -l)"
 		;;
 
 	*)
