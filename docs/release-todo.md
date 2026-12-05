@@ -2,30 +2,34 @@
 
 发版（打 tag / 传 release 资产）前逐条核对，全部勾上再发。
 
-## 本版（2026-12-05，负载与转发优化）
+## 本版（2026-12-05，负载与转发优化）—— 已发布 v25-20261205
+
+已发布：<https://github.com/Daniaode/openwrt-x86/releases/tag/v25-20261205>
+镜像 `ext4-combined.img.gz` sha256 `aba4cba5798574227155424fae8558310eb2a6b0fe26a8d2e3b27a8f3dc08613`，
+验收 55/55 全过（阶段 1/3/5/7/8）。
 
 来源：大流量上传/下载时 CPU 负载过高。实测根因三条，都不是「哪个进程失控」，
 而是单核上被大量短命进程和重复开销压住。
 
-- [ ] 编译期关闭 `CONFIG_OPENSSL_ENGINE_BUILTIN_DEVCRYPTO` 与
+- [x] 编译期关闭 `CONFIG_OPENSSL_ENGINE_BUILTIN_DEVCRYPTO` 与
       `CONFIG_OPENSSL_ENGINE_BUILTIN_AFALG`，并移除 `kmod-cryptodev`
       - 否则 libopenssl3 的每个进程都会打开 `/dev/crypto` 并逐个探测算法，
         内核没有对应 `.ko`，每探测一次 fork 一个注定失败的 `modprobe`
       - 设备实测：一次 `openssl enc` 822 次 fork；空载 `modprobe` 17~49 次/秒
       - x86 有 AES-NI，该引擎纯属开销；移除后 `modprobe=0`，TLS 正常
-- [ ] `luci-app-speedlimit` 热路径改写
+- [x] `luci-app-speedlimit` 热路径改写
       - 主机表 / 统计 / JSON / tc 各合并为单个 awk，tc 用 `-batch`（失败回退逐条）
-      - 实测单次 `sync` 1373 → 44 次 fork，稳态 240 → 18 fork/秒
+      - 实测单次 `sync` 1373 → 36 次 fork，稳态 240 → 14 fork/秒
       - 验收：`tc class show` / `tc filter show` 与旧实现逐行一致，
         `live.json` 字段与主机数一致，`/etc/speedlimit/usage` 继续累加不清零
-- [ ] `wrtbwmon` 全链路移除（`wrtbwmon`、`luci-app-wrtbwmon`、i18n）
+- [x] `wrtbwmon` 全链路移除（`wrtbwmon`、`luci-app-wrtbwmon`、i18n）
       - 与 `nlbwmon` 重复挂 netfilter 统计；曾被 procd respawn 出两个实例
       - `luci-app-onliner` 对它的依赖是上游误写，`tools/install-packages.sh`
         会去掉该依赖（其 Lua 代码并无引用）
-- [ ] mwan3 保留但改为单链路单成员，服务默认 disable
+- [x] mwan3 保留但改为单链路单成员，服务默认 disable
       - 上游默认 wan/wan6/wanb/wanb6 在单条 PPPoE 上产生 47 条 mangle 规则
       - 由 `packages/base-files-extra/97-mwan3-single` 写入
-- [ ] x86 target 默认包裁剪（`overrides/x86/Makefile`）
+- [x] x86 target 默认包裁剪（`overrides/x86/Makefile`）
       - 去掉 `amd64-microcode`（机器是 Intel）、`kmod-drm-amdgpu`+`amdgpu-firmware`、
         整条 HDA/AC97 声卡栈
 - [ ] `adguardhome` 包改为官方 v1.0.1 静态二进制
