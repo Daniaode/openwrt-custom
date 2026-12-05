@@ -20,6 +20,13 @@
 - [x] 新增 `tools/browser-ui-test.js`（headless Chrome / CDP，无 npm 依赖）
 - [x] 新增 `tools/dial-no-bras-test.sh`（无 BRAS 的多拨结构测试）
 - [x] `verify-multilink.sh` 增加第 6 阶段 `dial`
+- [x] 新增 uci-defaults `97-mwan3-config-clean`：sysupgrade 保留配置时
+      `/etc/config/mwan3` 会作为孤儿留下（mwan3 已整体移除，无程序读取），
+      首次开机自动清掉并备份到 `/etc/mwan3.config.orphan`；重装 mwan3 则不动
+- [x] 构建机 `/root/lede/build.sh` 的 download 阶段从来没传过 make 目标，
+      `run_phase download` 实际执行 `make -j16`（默认 world），每次发版白跑
+      一轮全量编译。改为 `run_phase download download`，实测该阶段从 20 分钟
+      降到 1 分 48 秒
 
 验收：设备侧 pkg 15 / svc 7 / web 11 / policy 10 / balance 20 / dial 59，
 浏览器 22 项，全部 PASS=0 FAIL。

@@ -1,0 +1,20 @@
+#!/bin/sh
+# mwan3 在 v26 已整体移除，功能并入 wanmgr 的「多链路」四页。
+#
+# sysupgrade 保留配置时不会删 /etc/config/mwan3，于是升级完它作为孤儿文件留在
+# 设备上：没有 init.d、没有菜单、没有任何程序读它，只在自检里报一条 WARN，
+# 还容易让人以为 mwan3 还在生效。这里把它清掉。
+#
+# 只在 mwan3 确实不存在时才动手，用户自己装回 mwan3 不受影响。
+# 删之前留一份到 /etc/mwan3.config.orphan，误删可手工还原。
+
+[ -n "$IPKG_INSTROOT" ] && exit 0
+
+[ -x /etc/init.d/mwan3 ] && exit 0
+[ -n "$(opkg list-installed mwan3 2>/dev/null)" ] && exit 0
+[ -f /etc/config/mwan3 ] || exit 0
+
+cp -f /etc/config/mwan3 /etc/mwan3.config.orphan
+rm -f /etc/config/mwan3
+logger -t mwan3-clean "mwan3 未安装，已移除孤儿配置 /etc/config/mwan3（备份 /etc/mwan3.config.orphan）"
+exit 0
