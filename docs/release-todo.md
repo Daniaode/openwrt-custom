@@ -2,7 +2,29 @@
 
 发版（打 tag / 传 release 资产）前逐条核对，全部勾上再发。
 
-## 本版（2026-12-05，负载与转发优化）—— 已发布 v25-20261205
+## 本版（2026-12-05，测试版）—— v26-test1-20261205
+
+测试版，等手动验证后再定正式版号。
+
+- [x] 多链路四页的弹窗全部打不开（`ui.showModal` 第三参是 class 不是按钮数组，
+      抛 InvalidCharacterError，弹窗只剩空壳）→ 三个视图改用本地 showForm()
+- [x] `dial_clean` 删掉签名后，守护进程当成配置变更把会话原样重建
+      → 改为把当前签名写回，签名公式抽成 `wm_dial_sig()`
+- [x] 多拨看门狗只看 macvlan 设备是否存在，PPPoE 会话死了也判健康
+      → 改查 `network.interface.<sec>.status` 的 `.up`
+- [x] `/etc/openwrt_release_baked` 是 v24 时代手工放进 base-files 的文件，
+      没有包拥有它，opkg 永不删除，于是每个新镜像都自称 v24、
+      在线更新反复提示升级 → 删除该文件；镜像版本只由
+      `luci-app-online-update` 的 `root/etc/online-update-current` 决定，
+      本版同时把 tag 进位到 `v26-test1-20261205`、`min-tag-seq` 26
+- [x] 新增 `tools/browser-ui-test.js`（headless Chrome / CDP，无 npm 依赖）
+- [x] 新增 `tools/dial-no-bras-test.sh`（无 BRAS 的多拨结构测试）
+- [x] `verify-multilink.sh` 增加第 6 阶段 `dial`
+
+验收：设备侧 pkg 15 / svc 7 / web 11 / policy 10 / balance 20 / dial 59，
+浏览器 22 项，全部 PASS=0 FAIL。
+
+## 上一版（2026-12-05，负载与转发优化）—— 已发布 v25-20261205
 
 已发布：<https://github.com/Daniaode/openwrt-x86/releases/tag/v25-20261205>
 镜像 `ext4-combined.img.gz` sha256 `aba4cba5798574227155424fae8558310eb2a6b0fe26a8d2e3b27a8f3dc08613`，
@@ -26,9 +48,9 @@
       - 与 `nlbwmon` 重复挂 netfilter 统计；曾被 procd respawn 出两个实例
       - `luci-app-onliner` 对它的依赖是上游误写，`tools/install-packages.sh`
         会去掉该依赖（其 Lua 代码并无引用）
-- [x] mwan3 保留但改为单链路单成员，服务默认 disable
-      - 上游默认 wan/wan6/wanb/wanb6 在单条 PPPoE 上产生 47 条 mangle 规则
-      - 由 `packages/base-files-extra/97-mwan3-single` 写入
+- [x] mwan3 已整体移除（v26）：功能并入 `wanmgr` 的四页「多链路」
+      - `97-mwan3-single` / `91-mwan3-autoconf` 与对应 override 一并删除
+      - 升级后 `/etc/config/mwan3` 可能作为孤儿文件留下，无程序读取
 - [x] x86 target 默认包裁剪（`overrides/x86/Makefile`）
       - 去掉 `amd64-microcode`（机器是 Intel）、`kmod-drm-amdgpu`+`amdgpu-firmware`、
         整条 HDA/AC97 声卡栈
@@ -50,7 +72,7 @@
 1. `./tools/sync-to-build.sh`（把仓库推进构建树，**不要手工拷贝**）
 2. `/root/lede/build.sh`
 3. 用 ESXi `lede-openwrt` 做升级验证（BIOS 启动 → 用非 EFI 的
-   `ext4-combined.img.gz`，不要用 `-efi` 那个）
+   `ext4-combined.img.gz`；squashfs 版同样可 sysupgrade，两者都验过）
 4. 逐项验收：
    - `ubus call network.interface.wan status` / 默认路由 / ping 外网
    - DNS：`nslookup ad.doubleclick.net 192.168.1.1` 返回 0.0.0.0，v4/v6 × UDP/TCP

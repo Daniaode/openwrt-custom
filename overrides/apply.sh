@@ -47,6 +47,17 @@ copy() {
 # mwan3 is not part of this image any more; multi-WAN lives in wanmgr.
 # The init.d override that used to live here was removed with it.
 
+# /etc/openwrt_release_baked has no owning package. It was dropped into the
+# staging rootfs by hand for a past release, and opkg only ever removes files
+# it owns, so it survived every rebuild since. The uci-defaults script prefers
+# it over the tag shipped in luci-app-online-update, which made a brand new
+# image report the old release number and re-offer an upgrade it already had.
+STAGE="$TOPDIR/build_dir/target-x86_64_musl/root-x86"
+if [ -f "$STAGE/etc/openwrt_release_baked" ]; then
+	rm -f "$STAGE/etc/openwrt_release_baked"
+	echo "removed stale /etc/openwrt_release_baked from staging rootfs"
+fi
+
 # open-vm-tools: send logs to syslog at warning level instead of writing
 # 5 MB debug files into tmpfs.
 copy "$SRC/open-vm-tools/etc/vmware-tools/tools.conf" \
