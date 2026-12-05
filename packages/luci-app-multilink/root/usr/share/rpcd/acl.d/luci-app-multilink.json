@@ -1,0 +1,17 @@
+{
+	"luci-app-multilink": {
+		"description": "Grant access to multi-WAN management",
+		"read": {
+			"ubus": {
+				"wanmgr": [ "status", "wans", "candidates" ]
+			},
+			"uci": [ "multilink" ]
+		},
+		"write": {
+			"ubus": {
+				"wanmgr": [ "add", "update", "remove", "test" ]
+			},
+			"uci": [ "multilink" ]
+		}
+	}
+}

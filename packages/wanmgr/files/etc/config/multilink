@@ -1,0 +1,8 @@
+config globals 'globals'
+	option enabled '1'
+	option interval '5'
+	option timeout '2'
+	option loss_warn '20'
+	option loss_fail '60'
+	option fail_threshold '3'
+	option recover_threshold '3'

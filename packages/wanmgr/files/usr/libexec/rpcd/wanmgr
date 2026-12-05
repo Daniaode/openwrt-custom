@@ -1,0 +1,227 @@
+#!/bin/sh
+# rpcd backend for luci-app-multilink.
+#
+# rpcd contract: `list` prints the method table, `call <method>` gets the
+# arguments as JSON on stdin and must print a JSON object.
+
+. /usr/share/libubox/jshn.sh
+. /usr/lib/wanmgr/common.sh
+. /usr/lib/wanmgr/detect.sh
+
+wm_rows=""
+
+_wm_row() {
+	local cfg="$1"
+	local label iface device primary v4 v6 arp p4 p6
+
+	config_get label "$cfg" label "$cfg"
+	config_get iface "$cfg" iface ""
+	config_get device "$cfg" device ""
+	config_get_bool primary "$cfg" primary 0
+	config_get_bool v4 "$cfg" v4 1
+	config_get_bool v6 "$cfg" v6 0
+	config_get_bool arp "$cfg" arp 0
+	config_get p4 "$cfg" probe4 ""
+	config_get p6 "$cfg" probe6 ""
+
+	[ -n "$device" ] || device=$(wm_iface_device "$iface")
+
+	wm_rows="$wm_rows$cfg	$(printf '%s' "$label" | tr '\t\n' '  ')	$iface	$device	$primary	$v4	$v6	$arp	$p4	$p6
+"
+}
+
+wm_wans_json() {
+	[ -f "$WM_STATE" ] || echo '{"ts":0,"wans":[]}' > "$WM_STATE"
+
+	config_load multilink
+	wm_rows=""
+	config_foreach _wm_row wan
+
+	printf '%s' "$wm_rows" |
+		jq -R -s --slurpfile st "$WM_STATE" '
+			($st[0].wans // []) as $state
+			| split("\n")
+			| map(select(length > 0) | split("\t"))
+			| map({
+				name: .[0],
+				label: .[1],
+				iface: .[2],
+				device: .[3],
+				primary: (.[4] == "1"),
+				v4: (.[5] == "1"),
+				v6: (.[6] == "1"),
+				arp: (.[7] == "1"),
+				probe4: ((.[8] // "") | split(" ") | map(select(length > 0))),
+				probe6: ((.[9] // "") | split(" ") | map(select(length > 0)))
+			})
+			| map(. as $r | . + {
+				status: (($state | map(select(.name == $r.name)) | .[0]) // null)
+			})
+			| { ts: ($st[0].ts // 0), wans: . }
+		'
+}
+
+wm_next_name() {
+	local n=1
+	while uci -q get "multilink.w$n" >/dev/null 2>&1; do
+		n=$((n + 1))
+	done
+	echo "w$n"
+}
+
+# Drop the whole option; add_list re-creates it.  `del_list` in a loop can
+# spin forever when the option is already gone, so delete it instead.
+wm_clear_lists() {
+	uci -q delete "multilink.$1.$2"
+}
+
+case "$1" in
+list)
+	cat <<'EOF'
+{
+  "status": {},
+  "wans": {},
+  "candidates": {},
+  "add": { "iface": "str" },
+  "update": { "data": "str" },
+  "remove": { "name": "str" },
+  "test": { "device": "str", "family": "str", "type": "str", "target": "str" }
+}
+EOF
+	;;
+
+call)
+	method="$2"
+	input=""
+	read -r input
+
+	case "$method" in
+	status)
+		if [ -f "$WM_STATE" ]; then
+			cat "$WM_STATE"
+		else
+			echo '{"ts":0,"wans":[]}'
+		fi
+		;;
+
+	wans)
+		wm_wans_json
+		;;
+
+	candidates)
+		wm_detect_candidates
+		;;
+
+	add)
+		iface=$(printf '%s' "$input" | jq -r '.iface // empty')
+		if [ -z "$iface" ]; then
+			echo '{"ok":false,"error":"missing iface"}'
+			exit 0
+		fi
+
+		# Refuse duplicates: one row per logical interface.
+		if uci -q show multilink 2>/dev/null | grep -q "\.iface='$iface'$"; then
+			echo '{"ok":false,"error":"该接口已添加"}'
+			exit 0
+		fi
+
+		name=$(wm_next_name)
+		device=$(wm_iface_device "$iface")
+		primary=0
+		wm_is_primary_dev "$device" && primary=1
+
+		uci set "multilink.$name=wan"
+		uci set "multilink.$name.label=$iface"
+		uci set "multilink.$name.iface=$iface"
+		uci set "multilink.$name.device=$device"
+		uci set "multilink.$name.enabled=1"
+		uci set "multilink.$name.primary=$primary"
+		uci set "multilink.$name.v4=1"
+		[ -n "$(wm_addr6 "$device")" ] && uci set "multilink.$name.v6=1" || uci set "multilink.$name.v6=0"
+		uci set "multilink.$name.arp=0"
+		# A sane default: one ICMP probe per family that has an address.
+		[ -n "$(wm_addr4 "$device")" ] && uci add_list "multilink.$name.probe4=ping:223.5.5.5"
+		[ -n "$(wm_addr6 "$device")" ] && uci add_list "multilink.$name.probe6=ping:2400:3200::1"
+		uci commit multilink
+
+		printf '{"ok":true,"name":"%s","device":"%s"}\n' "$name" "$device"
+		;;
+
+	update)
+		data=$(printf '%s' "$input" | jq -c '.data // empty | if type == "string" then fromjson else . end')
+		name=$(printf '%s' "$data" | jq -r '.name // empty')
+		if [ -z "$name" ] || ! uci -q get "multilink.$name" >/dev/null 2>&1; then
+			echo '{"ok":false,"error":"unknown section"}'
+			exit 0
+		fi
+
+		label=$(printf '%s' "$data" | jq -r '.label // empty')
+		primary=$(printf '%s' "$data" | jq -r '.primary // 0')
+		v4=$(printf '%s' "$data" | jq -r '.v4 // 1')
+		v6=$(printf '%s' "$data" | jq -r '.v6 // 0')
+		arp=$(printf '%s' "$data" | jq -r '.arp // 0')
+
+		[ -n "$label" ] && uci set "multilink.$name.label=$label"
+		uci set "multilink.$name.primary=$primary"
+		uci set "multilink.$name.v4=$v4"
+		uci set "multilink.$name.v6=$v6"
+		uci set "multilink.$name.arp=$arp"
+
+		wm_clear_lists "$name" probe4
+		wm_clear_lists "$name" probe6
+		for p in $(printf '%s' "$data" | jq -r '.probe4[]? // empty'); do
+			uci add_list "multilink.$name.probe4=$p"
+		done
+		for p in $(printf '%s' "$data" | jq -r '.probe6[]? // empty'); do
+			uci add_list "multilink.$name.probe6=$p"
+		done
+		uci commit multilink
+
+		# Make the change visible immediately instead of after the cycle.
+		/etc/init.d/wanmgr reload >/dev/null 2>&1
+
+		echo '{"ok":true}'
+		;;
+
+	remove)
+		name=$(printf '%s' "$input" | jq -r '.name // empty')
+		if [ -z "$name" ]; then
+			echo '{"ok":false,"error":"missing name"}'
+			exit 0
+		fi
+		uci -q delete "multilink.$name"
+		uci commit multilink
+		rm -f "$WM_RUN/c_${name}_v4" "$WM_RUN/c_${name}_v6" \
+		      "$WM_RUN/s_${name}_v4" "$WM_RUN/s_${name}_v6"
+		/etc/init.d/wanmgr reload >/dev/null 2>&1
+		echo '{"ok":true}'
+		;;
+
+	test)
+		device=$(printf '%s' "$input" | jq -r '.device // empty')
+		family=$(printf '%s' "$input" | jq -r '.family // "v4"')
+		type=$(printf '%s' "$input" | jq -r '.type // "ping"')
+		target=$(printf '%s' "$input" | jq -r '.target // empty')
+
+		gw=$(wm_gw4 "$device")
+		[ "$family" = "v6" ] && gw=$(wm_gw6 "$device")
+
+		res=$(wm_probe_one "$type:$target" "$device" "$family" 2 "$gw")
+		verdict="${res%% *}"; rest="${res#* }"
+		loss="${rest%% *}"; rtt="${rest#* }"
+		# For ping, "ok" only means the probe ran; 100% loss is a failure.
+		if [ "$type" = "ping" ] && [ "${loss:-100}" -ge 100 ] 2>/dev/null; then
+			verdict="fail"
+		fi
+
+		printf '{"ok":%s,"verdict":"%s","loss":%s,"rtt":%s}\n' \
+			"$([ "$verdict" = "ok" ] && echo true || echo false)" \
+			"$verdict" "${loss:-0}" "${rtt:-0}"
+		;;
+
+	*)
+		echo '{"ok":false,"error":"unknown method"}'
+		;;
+	esac
+	;;
+esac

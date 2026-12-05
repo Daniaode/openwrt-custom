@@ -1,0 +1,229 @@
+#!/bin/sh
+# wanmgr daemon: probe every configured WAN, publish state, apply rules.
+#
+# One cycle = collect per-WAN results in parallel, then one jq pass to build
+# state.json.  Probing is the only place that forks; everything else is shell
+# builtins so a 5s cycle stays cheap.
+
+. /lib/functions.sh
+. /usr/lib/wanmgr/common.sh
+. /usr/lib/wanmgr/probe.sh
+. /usr/lib/wanmgr/state.sh
+
+WM_WANS=""
+
+wm_collect_wan() { WM_WANS="$WM_WANS $1"; }
+
+# Sanitise a free-text field for TSV.
+wm_tab() { printf '%s' "$1" | tr '\t\n' '  '; }
+
+# Read the consecutive-fail / consecutive-ok counters for one (wan, family).
+wm_counter_get() {
+	local f="$WM_RUN/c_$1_$2"
+	[ -f "$f" ] && cat "$f" || echo "0 0"
+}
+
+wm_counter_set() {
+	printf '%s %s\n' "$2" "$3" > "$WM_RUN/c_$1_$2"
+}
+
+# Emit one TSV line per family for one WAN.
+wm_eval_wan() {
+	local cfg="$1"
+	local enabled label iface device primary v4 v6 arp
+	config_get_bool enabled "$cfg" enabled 1
+	[ "$enabled" = "1" ] || return 0
+
+	config_get label "$cfg" label "$cfg"
+	config_get iface "$cfg" iface ""
+	config_get device "$cfg" device ""
+	config_get_bool primary "$cfg" primary 0
+	config_get_bool v4 "$cfg" v4 1
+	config_get_bool v6 "$cfg" v6 0
+	config_get_bool arp "$cfg" arp 0
+
+	[ -n "$device" ] || device=$(wm_iface_device "$iface")
+
+	wm_eval_family "$cfg" "$label" "$iface" "$device" "$primary" "v4" "$v4" "$arp"
+	wm_eval_family "$cfg" "$label" "$iface" "$device" "$primary" "v6" "$v6" "$arp"
+}
+
+wm_eval_family() {
+	local cfg="$1" label="$2" iface="$3" device="$4" primary="$5" fam="$6" on="$7"
+	local arp="$8"
+	local tmo="$WM_G_TIMEOUT" warn="$WM_G_WARN" bad="$WM_G_FAIL"
+	local fail_th="$WM_G_FAILTH" rec_th="$WM_G_RECTH"
+	local addr gw specs raw status loss rtt detail
+	local pmax=0 pok=0 ptotal=0 ofail=0 ototal=0 spec t
+
+	[ "$on" = "1" ] || { printf '%s\t%s\t%s\t%s\t%s\t%s\tnone\t0\t0\t%s\t%s\n' \
+		"$cfg" "$(wm_tab "$label")" "$iface" "$device" "$primary" "$fam" \
+		"$(date +%s)" "未启用" >> "$WM_TSV"; return 0; }
+
+	if [ "$fam" = "v4" ]; then
+		addr=$(wm_addr4 "$device"); gw=$(wm_gw4 "$device")
+	else
+		addr=$(wm_addr6 "$device"); gw=$(wm_gw6 "$device")
+	fi
+
+	if [ -z "$addr" ]; then
+		printf '%s\t%s\t%s\t%s\t%s\t%s\tnone\t0\t0\t%s\t%s\n' \
+			"$cfg" "$(wm_tab "$label")" "$iface" "$device" "$primary" "$fam" \
+			"$(date +%s)" "无地址" >> "$WM_TSV"
+		return 0
+	fi
+
+	specs=$(config_get "$cfg" "probe$fam")
+	if [ -z "$specs" ]; then
+		printf '%s\t%s\t%s\t%s\t%s\t%s\tnone\t0\t0\t%s\t%s\n' \
+			"$cfg" "$(wm_tab "$label")" "$iface" "$device" "$primary" "$fam" \
+			"$(date +%s)" "未配置探测" >> "$WM_TSV"
+		return 0
+	fi
+
+	detail=""
+	for spec in $specs; do
+		case "$spec" in
+			arp:*) [ "$arp" = "1" ] || continue ;;
+		esac
+		raw=$(wm_probe_one "$spec" "$device" "$fam" "$tmo" "$gw")
+		t="${raw%% *}"; raw="${raw#* }"
+		if [ "$spec" = "${spec#ping:}" ]; then
+			# non-ping probe
+			ototal=$((ototal + 1))
+			[ "$t" = "ok" ] || { ofail=$((ofail + 1)); detail="$detail ${spec%%:*}=fail"; }
+		else
+			ptotal=$((ptotal + 1))
+			loss="${raw%% *}"; rtt="${raw#* }"
+			[ "$loss" -gt "$pmax" ] 2>/dev/null && pmax=$loss
+			[ "$loss" -lt 100 ] && { pok=$((pok + 1)); detail="ping ${loss}% ${rtt}ms"; }
+		fi
+	done
+
+	# Base verdict
+	if [ "$ptotal" -gt 0 ]; then
+		if [ "$pok" -eq 0 ] || [ "$pmax" -ge "$bad" ]; then
+			status="fail"
+		elif [ "$pmax" -ge "$warn" ] || [ "$ofail" -gt 0 ]; then
+			status="warn"
+		else
+			status="ok"
+		fi
+	elif [ "$ototal" -gt 0 ]; then
+		[ "$ofail" -eq "$ototal" ] && status="fail" || status="ok"
+	else
+		status="none"
+	fi
+
+	[ -n "$detail" ] || detail="$status"
+
+	# Debounce: a single bad sample must not flap the link.
+	wm_debounce "$cfg" "$fam" "$status" "$fail_th" "$rec_th"
+	status="$DEBOUNCED"
+
+	# Trip the `since` marker only when the published status changes.
+	local prev since
+	prev=$(cat "$WM_RUN/s_${cfg}_${fam}" 2>/dev/null)
+	if [ "$prev" != "$status" ]; then
+		since=$(date +%s)
+		printf '%s\n' "$since" > "$WM_RUN/s_${cfg}_${fam}"
+	else
+		since=$(cat "$WM_RUN/s_${cfg}_${fam}" 2>/dev/null)
+	fi
+	[ -n "$since" ] || since=$(date +%s)
+
+	printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+		"$cfg" "$(wm_tab "$label")" "$iface" "$device" "$primary" "$fam" \
+		"$status" "$pmax" "${rtt:-0}" "$since" "$(wm_tab "$detail")" >> "$WM_TSV"
+}
+
+# Set DEBOUNCED from the raw verdict and the stored counters.
+wm_debounce() {
+	local cfg="$1" fam="$2" raw="$3" fail_th="$4" rec_th="$5"
+	local fc okc cur
+
+	cur=$(wm_counter_get "$cfg" "$fam")
+	fc="${cur%% *}"; okc="${cur#* }"
+
+	case "$raw" in
+		fail)
+			fc=$((fc + 1)); okc=0
+			DEBOUNCED="$raw"
+			[ "$fc" -ge "$fail_th" ] && DEBOUNCED="fail"
+			# before the threshold is reached keep the previous verdict
+			[ "$fc" -lt "$fail_th" ] && DEBOUNCED="ok"
+			;;
+		ok)
+			okc=$((okc + 1)); fc=0
+			DEBOUNCED="ok"
+			# recovering from a published fail needs rec_th clean samples
+			prev=$(cat "$WM_RUN/s_${cfg}_${fam}" 2>/dev/null)
+			[ "$prev" = "fail" ] && [ "$okc" -lt "$rec_th" ] && DEBOUNCED="fail"
+			;;
+		*)
+			DEBOUNCED="$raw"
+			;;
+	esac
+
+	wm_counter_set "$cfg" "$fam" "$fc" "$okc"
+}
+
+wm_cycle() {
+	local enabled started elapsed sleep_for
+
+	enabled=$(uci -q get multilink.globals.enabled)
+	[ "$enabled" = "1" ] || return 0
+
+	wm_ensure_run
+	started=$(date +%s)
+
+	# Globals are read once per cycle: uci is a fork, and per-family reads
+	# would add dozens of them.
+	WM_G_INTERVAL=$(uci -q get multilink.globals.interval); WM_G_INTERVAL=${WM_G_INTERVAL:-5}
+	WM_G_TIMEOUT=$(uci -q get multilink.globals.timeout); WM_G_TIMEOUT=${WM_G_TIMEOUT:-2}
+	WM_G_WARN=$(uci -q get multilink.globals.loss_warn); WM_G_WARN=${WM_G_WARN:-20}
+	WM_G_FAIL=$(uci -q get multilink.globals.loss_fail); WM_G_FAIL=${WM_G_FAIL:-60}
+	WM_G_FAILTH=$(uci -q get multilink.globals.fail_threshold); WM_G_FAILTH=${WM_G_FAILTH:-3}
+	WM_G_RECTH=$(uci -q get multilink.globals.recover_threshold); WM_G_RECTH=${WM_G_RECTH:-3}
+	export WM_G_TIMEOUT WM_G_WARN WM_G_FAIL WM_G_FAILTH WM_G_RECTH
+
+	: > "$WM_TSV.new"
+	WM_TSV_SAVE="$WM_TSV"
+	WM_TSV="$WM_TSV.new"
+	export WM_TSV
+
+	config_load multilink
+	WM_WANS=""
+	config_foreach wm_collect_wan wan
+
+	for w in $WM_WANS; do
+		( wm_eval_wan "$w" ) &
+	done
+	wait
+
+	WM_TSV="$WM_TSV_SAVE"
+	wm_state_write
+	rm -f "$WM_TSV.new"
+
+	# P2 hook: rules are re-applied whenever the published state changed.
+	if [ -f /usr/lib/wanmgr/apply.sh ]; then
+		. /usr/lib/wanmgr/apply.sh
+		wm_apply
+	fi
+
+	elapsed=$(( $(date +%s) - started ))
+	if [ "$elapsed" -lt "$WM_G_INTERVAL" ]; then
+		sleep $((WM_G_INTERVAL - elapsed))
+	else
+		sleep 1
+	fi
+}
+
+wm_cleanup() { :; }
+
+trap 'wm_cleanup; exit 0' INT TERM
+
+wm_ensure_run
+while :; do
+	wm_cycle
+done

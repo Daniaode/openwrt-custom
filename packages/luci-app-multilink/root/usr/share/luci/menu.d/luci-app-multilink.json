@@ -1,0 +1,23 @@
+{
+	"admin/network/multilink": {
+		"title": "多链路",
+		"order": 55,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [ "luci-app-multilink" ]
+		}
+	},
+	"admin/network/multilink/wan": {
+		"title": "WAN 与链路检测",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "multilink/wan"
+		},
+		"depends": {
+			"acl": [ "luci-app-multilink" ]
+		}
+	}
+}
