@@ -1,0 +1,425 @@
+# 多链路管理（multilink）重构规划
+
+> 目标：用一套自研应用替代 mwan3 的复杂配置模型，四个页面覆盖
+> WAN 识别与链路检测 / 策略路由 / 链路聚合 / 多线多拨。
+> 全部以完整源文件进 `packages/`，不使用 patch。
+
+---
+
+## 0. 先说三条硬事实
+
+### 0.1 「带宽叠加」的物理边界
+
+单条 TCP 流**不能**跨两条不同公网链路叠加带宽。要让一个连接的包同时走两条线并在对端重组，
+需要两端都支持 MP-TCP / MP-QUIC，或者运营商侧做链路聚合（家宽不可能）。
+
+爱快、RouterOS、mwan3 的「多线负载」都是**按连接分发**（per-flow / per-connection）：
+
+| 场景 | 效果 |
+|---|---|
+| 多线程下载（浏览器/aria2 8 线程） | 接近两条线之和 |
+| 多客户端同时上网 | 总和接近两条线之和 |
+| 单线程下载 / 单条 TCP 上传 | 仍受**单条线**上行或下行限制 |
+| 单条 UDP 流（游戏、VoIP） | 固定一条线，不叠加 |
+
+本方案实现的是**加权 ECMP 按流转发 + 每出口独立 SNAT + 故障成员自动剔除**，
+效果对齐主流厂商。页面上会明确写这句限制，不制造「单线程翻倍」的预期。
+
+如果要真正的单流叠加，唯一路径是 MP-TCP（需要服务端配合），列为后续可选，不进本版。
+
+### 0.2 mwan3 不能简单删掉
+
+第 4 页「多线多拨」保留原有功能，而原有功能是 `luci-app-syncdial`，它的依赖链是：
+
+```
+luci-app-syncdial → luci-app-mwan3 → mwan3
+                  → 读 `mwan3 status` 判断拨号是否成功
+                  → /root/bin/genwancfg 写 mwan3 interface 配置
+```
+
+所以 mwan3 包必须留在镜像里，且在多拨场景下要能运行。**共存规则**见 §2.3。
+
+### 0.3 不用 patch
+
+所有改动以完整文件形式放在 `packages/` 与 `overrides/`，由 `tools/sync-to-build.sh` 落到构建树。
+mwan3 的上游文件一个都不改。
+
+---
+
+## 1. 组件划分
+
+| 组件 | 语言 | 职责 |
+|---|---|---|
+| `wanmgr`（后端） | POSIX sh + `jq` | 读 UCI、跑探测、生成 nft/ip 规则、写状态 JSON |
+| `/usr/lib/wanmgr/probe.sh` | sh | 单 WAN 单族探测，输出一行结果 |
+| `/usr/lib/wanmgr/rules.sh` | sh | 由配置 + 状态生成 nft 规则与 ip rule/route |
+| `/etc/init.d/wanmgr` | sh | procd 守护，10s 周期，netifd 事件触发即时重算 |
+| `/var/run/wanmgr/state.json` | — | 每 WAN 每族状态，UI 轮询读取 |
+| `luci-app-multilink` | JS (LuCI 2.x view) | 四个页面 + rpcd 接口 |
+
+不引入 ucode 依赖：镜像里 `jq` 已有，sh + awk + jq 足够，也便于现场排查。
+
+---
+
+## 2. 规则分层与共存
+
+### 2.1 标记位分工
+
+| 使用者 | fwmark 掩码 | 说明 |
+|---|---|---|
+| mwan3 | `0x3F00`（`mmx_mask`） | 上游默认，不动 |
+| wanmgr 策略路由 | `0x00040000` + 策略序号 | 与 mwan3 完全不重叠 |
+| wanmgr 聚合 | 不标记，走独立路由表 | 靠 `ip rule` 优先级 |
+
+### 2.2 ip rule / 路由表编号
+
+| 优先级 | 规则 | 表 |
+|---|---|---|
+| 900–949 | `fwmark 0x40000/N lookup 100+N`（策略路由，N=策略序号） | 每策略一张 |
+| 950 | `lookup 100`（聚合 ECMP 默认路由） | 100 |
+| 951 | `lookup main`（兜底，主机自身/未匹配） | main |
+| 1001+ | mwan3 自己的规则 | mwan3 自管 |
+
+策略路由命中即终止，**不会**走到聚合；聚合只在没有策略命中时生效。
+这就是「优先匹配策略路由」的实现方式，不靠配置顺序约定。
+
+### 2.3 与 mwan3 共存
+
+- wanmgr 启动时检查 `mwan3` 是否 enabled：
+  - 未启用 → 正常
+  - 已启用 → 只记一条 warning 到状态 JSON，页面顶部显示「mwan3 正在运行，可能与聚合冲突」，
+    **不自动停用**（多拨场景需要它）
+- 两者规则优先级已隔离，同开时：策略 > 聚合 > mwan3 默认规则。
+
+---
+
+## 3. IPv4 / IPv6：分开检测，合并展示
+
+这是必须分开的，理由不是风格问题：
+
+1. 一条链路可能只有 v4（家宽单栈）、只有 v6（部分校园网）、或双栈；
+2. v6 的下一跳、探测目标、ECMP 成员与 v4 完全不同；
+3. 混在一条规则里必然出现「v6 网关为空却生成 v6 ECMP」这类 bug。
+
+**决策**
+
+| 层 | 做法 |
+|---|---|
+| 探测 | 每 WAN 保存 `v4` / `v6` 两个独立探测列表，独立判定 |
+| 状态 | `state.json` 里每 WAN 有 `v4`、`v6` 两个对象，各自 `status/latency/loss/since` |
+| 展示 | 页面 1 每行一个**总灯** + 两枚小徽标（`v4 ●` `v6 ●`）；未配置的族显示灰点 |
+| 总灯 | 已配置且已获地址的族里取**最差**；某族无地址 → 该族不计入 |
+| 策略路由 | 一条策略只服务一个族（`family` 字段），不混配 |
+| 聚合 | 每族一个独立 ECMP 组；没有 v6 网关的 WAN 自动排除出 v6 组 |
+
+**ARP 检测的适用边界**：只有以太网型 WAN（DHCP / 静态 IP）才有 ARP。
+PPPoE 是点对点，没有 ARP，选择 ARP 检测时自动降级为 ping 并在 UI 上说明。
+
+---
+
+## 4. 数据模型（`/etc/config/multilink`）
+
+```uci
+config globals 'globals'
+	option enabled '1'
+	option interval '5'        # 探测周期（秒）
+	option timeout '2'         # 单次探测超时
+	option loss_warn '20'      # 丢包率 > 20% → 橙
+	option loss_fail '60'      # 丢包率 > 60% → 红
+	option fail_threshold '3'  # 连续 3 次失败才判红（防抖）
+	option recover_threshold '3'
+
+config wan 'wan1'
+	option label '电信 500M'
+	option iface 'wan'             # netifd 逻辑接口名
+	option device 'pppoe-wan'      # 实际设备（自动填入，可改）
+	option primary '1'             # 是否是默认路由出口
+	option enabled '1'
+	option weight '1'              # 聚合权重 1-10
+	option v4 '1'
+	option v6 '1'
+	option arp '0'                 # 是否用 ARP 探测网关
+	list probe4 'ping:223.5.5.5'
+	list probe4 'dns:www.qq.com'
+	list probe6 'ping:2400:3200::1'
+	list probe6 'dns:www.qq.com'
+
+config policy 'p1'
+	option name '公司走专线'
+	option enabled '1'
+	option order '10'              # 数字小优先
+	option family 'ipv4'           # ipv4 | ipv6
+	option src '192.168.8.0/24'    # 空 = 任意
+	option dst_type 'ip'           # ip | domain | file
+	option dst '1.2.3.0/24'        # dst_type=ip 时（可逗号分隔）
+	option dst_file ''             # dst_type=file 时，/etc/multilink/lists/xxx
+	list dst_domain 'example.com'
+	option wan 'wan2'
+	option nexthop ''              # 空 = 用该 WAN 的默认网关
+
+config agg 'agg1'
+	option enabled '1'
+	option family 'ipv4'
+	list wan 'wan1'
+	list wan 'wan2'
+	option mode 'weighted'         # weighted（按权重）| equal
+```
+
+---
+
+## 5. 页面 1：WAN 识别与链路检测
+
+### 5.1 布局
+
+```
+┌ WAN 接口 ──────────────────────────────────────────────┐
+│ [＋ 添加 WAN]                                          │
+│ □ 名称   接口/设备        默认  v4 ●  v6 ●   延迟  丢包 │
+│ ☑ 电信   wan / pppoe-wan  是    ●    ●     12ms   0%   │
+│ ☑ 联通   wanb / eth2      否    ●    ○     18ms   3%   │
+└────────────────────────────────────────────────────────┘
+```
+
+- 默认**空列表**，不预置任何 WAN
+- 添加弹窗：填接口名（下拉列出 netifd 接口 + 设备名，也可手输），自动带出 `device`、
+  当前地址、是否有默认路由；`primary` 由「当前持有默认路由」自动勾选，可手动改
+
+### 5.2 识别逻辑
+
+1. `ubus call network.interface dump` 取全部逻辑接口
+2. 排除 `br-lan`、`loopback`、`wan6`（v6 依附于同名 WAN）
+3. 取 `l3_device` 作为 `device`；若为 `pppoe-xxx`，原始网口从 `/sys/class/net/*` 反查
+4. 判断 `primary`：该接口的网关是否是 `ip route show default` 的默认网关
+5. 用户确认后写入 UCI
+
+### 5.3 链路检测弹窗
+
+三个条件可任意组合，每个条件独立开关：
+
+| 条件 | 实现 | 适用 |
+|---|---|---|
+| Ping | `ping -c 3 -W timeout -I device target` / `ping6` | 全部 |
+| DNS | `nslookup -timeout=timeout domain <dns>`，绑定源地址 | 全部 |
+| ARP | `arping -c 3 -w timeout -I device gateway` | 仅以太网型 |
+
+保存后页面 1 每行出现实时状态，颜色规则：
+
+- **绿**：所有启用的条件通过，丢包 < `loss_warn`
+- **橙**：有丢包但未到 `loss_fail`，或部分条件失败
+- **红**：连续 `fail_threshold` 次全部失败，或丢包 ≥ `loss_fail`
+
+状态来自 `state.json`，UI 每 2s 拉取，不做页面内长轮询。
+
+### 5.4 默认路由归属
+
+- 有且仅有一个 `primary`；勾选新的会自动取消旧的
+- `primary` 的 WAN 保持 netifd 默认路由不动
+- 非 primary 的 WAN 由 wanmgr 写入独立表（`100+N`）并加 `ip rule`，
+  **不碰 main 表**，避免和主路由打架
+- 多 WAN 时页面顶部显示一条提示：「默认路由 = 电信（wan），其它 WAN 需通过策略或聚合使用」
+
+---
+
+## 6. 页面 2：策略路由
+
+### 6.1 布局
+
+```
+┌ 策略路由 ──────────────────────────────────────────────┐
+│ [＋ 添加策略]   顺序用小数字优先                        │
+│ 序 名称        源            目的            出口  状态  │
+│ 10 公司走专线 192.168.8.50  1.2.3.0/24      联通  ●绿  │
+│ 20 视频走电信 192.168.8.0/24 domain:youku  电信  ●绿  │
+└────────────────────────────────────────────────────────┘
+```
+
+- 默认空
+- 「状态」列直接引用页面 1 的链路检测结果（同一份 `state.json`）
+
+### 6.2 目的地址四种形态
+
+| 形态 | 输入 | 存储 | 实现 |
+|---|---|---|---|
+| 单个 IP | `1.2.3.4` | `dst_type=ip` | nft `ip daddr` |
+| 网段 | `1.2.3.0/24`，可逗号分隔多个 | 同上 | nft set |
+| 域名 | `example.com`，可多个 | `list dst_domain` | dnsmasq `nftset` 动态填充 + 兜底定时解析 |
+| 文件 | 上传或选 `/etc/multilink/lists/*.txt` | `dst_type=file` | 启动时载入 nft set，文件变更后重载 |
+
+- 域名走 `dnsmasq` 的 `nftset=/example.com/4#inet#wanmgr#policy_p1_v4`，
+  解析即入 set，无需轮询；另加 30 分钟兜底解析，防止 dnsmasq 重启丢 set
+- 上传文件限制：≤ 512 KB、每行一个 IP/CIDR、去重后上限 20000 条
+
+### 6.3 出口与下一跳
+
+- 「出口」下拉直接引用页面 1 的 WAN（按 `family` 过滤：v4 策略只列有 v4 的 WAN）
+- 「下一跳」可选：
+  - 留空 → 用该 WAN 的默认网关
+  - 手填 → 用于网关与接口不在同一广播域、或走固定下一跳的场景
+- 选择 WAN 后实时显示该链路状态；红色链路在保存时提示「该出口当前不可用，是否仍保存」
+
+### 6.4 v4 / v6
+
+一条策略只服务一个族：
+
+- v4 策略 → `nft` 里 `ip` 族匹配 + `ip rule` + IPv4 表
+- v6 策略 → `nft` 里 `ip6` 族匹配 + `ip -6 rule` + IPv6 表
+- 同一域名要同时走两族，需要建两条策略（UI 上加「复制为 IPv6」按钮，一键生成）
+
+---
+
+## 7. 页面 3：链路聚合
+
+### 7.1 布局
+
+```
+┌ 链路聚合 ──────────────────────────────────────────────┐
+│ [＋ 新建聚合组]                                        │
+│ 组   协议  成员            权重      模式    状态       │
+│ agg1 v4    电信(2) 联通(1) 2:1      加权    ● 2/2 在线 │
+│ agg2 v6    电信(1)          1:1      加权    ● 1/1 在线 │
+└────────────────────────────────────────────────────────┘
+```
+
+- 默认空
+- 状态列引用页面 1：`● 2/2 在线` / `● 1/2 在线（联通断路，流量已转移）`
+- 成员下拉只列页面 1 已添加且该族有地址的 WAN
+
+### 7.2 实现
+
+```
+ip route add default \
+  nexthop via <gw1> dev <dev1> weight <w1> \
+  nexthop via <gw2> dev <dev2> weight <w2> table 100
+ip rule add lookup 100 priority 950
+```
+
+配套：
+
+| 项 | 规则 |
+|---|---|
+| SNAT | `oifname "pppoe-wan1" masquerade`，按出口选源地址（关键，否则回包被丢） |
+| MSS | `oifname "pppoe-wan1" tcp option maxseg size set rt mtu`，逐口钳制 |
+| conntrack | 成员故障时 `conntrack -D -s <该口地址>` 清掉旧流，迫使重新选路 |
+| 回切 | 恢复后等 `recover_threshold` 次连续成功再回切，避免抖动 |
+
+### 7.3 与策略路由的关系
+
+`ip rule` 顺序保证：策略（900–949）→ 聚合（950）→ main（951）。
+策略命中的流量带 fwmark，直接查自己的表，**永远不进 ECMP**。
+
+### 7.4 双栈
+
+- v4 组与 v6 组互相独立
+- 某 WAN 没有 v6 地址 → 不进 v6 组，页面上该组显示「成员数少于 v4 组」的提示
+- 全部成员都没有 v6 → v6 组不生成任何规则（不产生黑洞路由）
+
+---
+
+## 8. 页面 4：多线多拨
+
+- 完全保留 `luci-app-syncdial` 现有页面与逻辑，不动它
+- 本应用的新页面 1 会**自动发现** syncdial 生成的 `wanb*` 接口，可直接加入检测/策略/聚合
+- 页面 4 顶部加一行说明：「多拨需 mwan3 运行；本页创建的多拨线路可在第 1 页加入检测」
+- 若用户同时启用 mwan3 与聚合，页面 3 显示共存提示（见 §2.3）
+
+---
+
+## 9. nftables 结构
+
+```
+table inet wanmgr {
+	set policy_p1_v4 { type ipv4_addr; flags interval; }
+	set policy_p2_v6 { type ipv6_addr; flags interval; }
+	set policy_p1_v4_dom { type ipv4_addr; flags interval; }
+
+	chain mark {
+		type filter hook prerouting priority mangle; policy accept;
+		ip  saddr 192.168.8.50 ip daddr @policy_p1_v4 meta mark set 0x40001
+		ip6 saddr 2408::/64   ip6 daddr @policy_p2_v6 meta mark set 0x40002
+	}
+
+	chain snat {
+		type nat hook postrouting priority srcnat; policy accept;
+		oifname "pppoe-wan1" masquerade
+		oifname "pppoe-wan2" masquerade
+	}
+
+	chain mss {
+		type filter hook forward priority mangle; policy accept;
+		tcp flags syn tcp option maxseg size set rt mtu
+	}
+}
+```
+
+规则只由 `rules.sh` 生成，使用 `nft -f` 一次性原子替换整个表（先建临时表再 `nft delete table` + 载入，
+或用 `nft -f` 的 `flush table` 语义），避免中间态。
+
+---
+
+## 10. 验收清单
+
+### 10.1 功能
+
+| # | 项 | 判定 |
+|---|---|---|
+| 1 | 页面 1 默认空 | 首次打开无任何 WAN 行 |
+| 2 | 自动识别 | 添加弹窗能列出 `wan/wanb` 与对应 `pppoe-*`/`eth*` |
+| 3 | 三种探测 | ping / dns / arp 各自单独启用有效 |
+| 4 | 状态灯 | 断网 15s 内变红；恢复 15s 内变绿；人为 30% 丢包变橙 |
+| 5 | v4/v6 分离 | 只配 v4 时 v6 显示灰点，不误判红 |
+| 6 | PPPoE 选 ARP | 提示不支持并降级为 ping |
+| 7 | 策略-IP | 源 192.168.8.50 走 wan2，`curl ifconfig.me` 返回 wan2 出口 IP |
+| 8 | 策略-域名 | 指定域名走 wan1，解析结果进 nft set，实际出口正确 |
+| 9 | 策略-文件 | 上传 100 条 CIDR，全部入 set，命中生效 |
+| 10 | 策略优先级 | order 小的先命中；策略流量不进 ECMP |
+| 11 | 聚合分发 | 20 条并发 TCP，按权重 2:1 分流（误差 < 15%） |
+| 12 | 聚合故障 | down 掉 wan2，20s 内新连接全部走 wan1，存量流被清理 |
+| 13 | 聚合回切 | wan2 恢复，30s 后新连接重新按 2:1 分发 |
+| 14 | 双栈 | v6 组只用有 v6 的成员，无 v6 成员时不生成规则 |
+| 15 | 共存 | mwan3 启用时页面提示，策略/聚合仍优先生效 |
+| 16 | 多拨 | syncdial 建的 wanb 出现在页面 1 可添加 |
+
+### 10.2 测试台（VM 内，不依赖真实双线）
+
+VM 只有一条 WAN，用 netns 造两个「运营商」：
+
+```
+ip netns add isp1 ; ip netns add isp2
+ip link add veth1 type veth peer name veth1-isp ; ip link set veth1-isp netns isp1
+...
+# 在 netns 内起 NAT + 一个 http 服务，作为「外网」
+```
+
+- 用 `iperf3`（需编译进测试固件）或 `curl` 多线程拉文件验证分发比例
+- 用 `ip link set veth2 down` 模拟断线，测故障切换时间
+- 用 `tc qdisc netem loss 30%` 模拟丢包，测橙色阈值
+
+### 10.3 回归
+
+沿用 `tools/verify-v24.sh` 全部阶段，另加阶段 9「multilink」对应 10.1 的 16 项。
+
+---
+
+## 11. 分期
+
+| 期 | 内容 | 交付 |
+|---|---|---|
+| P1 | 后端骨架 + 页面 1（识别、探测、状态灯） | 可编译，VM 实测探测与状态 |
+| P2 | 页面 2 策略路由（ip/cidr/domain/file）+ 状态引用 | VM 实测出口 IP 与域名命中 |
+| P3 | 页面 3 聚合（ECMP、SNAT、MSS、故障剔除/回切） | netns 双线实测分发与切换 |
+| P4 | 页面 4 整合、共存检测、UI 打磨、验收脚本阶段 9 | 全量 16 项 + 回归全绿 |
+
+每期独立编译、独立验证，不合并成大爆改。
+
+---
+
+## 12. 风险
+
+| 风险 | 影响 | 对策 |
+|---|---|---|
+| 单流不叠加 | 用户预期落空 | 页面明示 + 发布说明写清 |
+| PPPoE 源地址 | 回包被丢 | SNAT 按 `oifname`，不用 `masquerade` 全局 |
+| 域名策略时效 | 首次解析前不生效 | dnsmasq nftset 即时填充 + 兜底解析 |
+| mwan3 同开 | 规则互相覆盖 | mark 位与 rule 优先级硬隔离 |
+| 只有一条真线 | 聚合无法真机验 | netns 模拟 + 物理机后续实测 |
+| 频繁探测开销 | 多 WAN 时进程数上升 | 单进程循环内串行探测，不 per-WAN fork |
