@@ -28,7 +28,21 @@ for d in "$SRC"/packages/*; do
 	mkdir -p "$TOP/package/custom/$name"
 	# -u: content is authoritative but mtimes must not churn, or make rebuilds
 	# the package (and everything downstream) on every sync.
-	cp -au "$d/." "$TOP/package/custom/$name/"
+	# Mirror, do not just copy: a file deleted from the repo (the old
+	# view/multilink/common.js, for one) otherwise stays in the tree and keeps
+	# getting packaged, which makes a clean source tree produce a stale image.
+	# -a keeps mtimes so an unchanged package does not look modified.
+	if command -v rsync >/dev/null 2>&1; then
+		rsync -a --delete \
+			--exclude '.built' --exclude '.prepared' --exclude '.configured' \
+			--exclude '.dep_*' --exclude 'ipkg-*' \
+			"$d/" "$TOP/package/custom/$name/"
+	else
+		cp -au "$d/." "$TOP/package/custom/$name/"
+		( cd "$TOP/package/custom/$name" && find . -type f ) | while read -r f; do
+			[ -f "$d/$f" ] || { echo "pruning stale $name/$f"; rm -f "$TOP/package/custom/$name/$f"; }
+		done
+	fi
 done
 
 rm -rf "$TOP/package/adguardhome"
