@@ -24,19 +24,16 @@ notexec=""
 REQUIRED="
 root/etc/config/online-update
 root/etc/online-update-current
-root/etc/init.d/online-update
 root/etc/uci-defaults/90-online-update
 root/usr/sbin/online-update
 root/usr/share/rpcd/ucode/luci.online-update
 root/usr/share/rpcd/acl.d/luci-app-online-update.json
 root/usr/share/luci/menu.d/luci-app-online-update.json
 htdocs/luci-static/resources/view/system/online-update.js
-htdocs/luci-static/resources/view/status/include/70_online_update.js
 "
 
 # Files that must be executable after installation.
 EXECUTABLE="
-root/etc/init.d/online-update
 root/etc/uci-defaults/90-online-update
 root/usr/sbin/online-update
 "

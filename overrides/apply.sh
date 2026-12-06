@@ -25,6 +25,17 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 
 [ -d "$TOPDIR/feeds" ] || { echo "not a LEDE tree: $TOPDIR" >&2; exit 1; }
 
+# Removing a feed file. Same reasoning as copy(): a deletion that only lives in
+# this repo has to be re-applied after every `feeds update`.
+remove() {
+	if [ -e "$1" ]; then
+		rm -f "$1"
+		echo "removed $(basename "$1")"
+	else
+		echo "already absent $(basename "$1")"
+	fi
+}
+
 copy() {
 	src="$1"
 	dst="$2"
@@ -58,6 +69,19 @@ if [ -f "$STAGE/etc/openwrt_release_baked" ]; then
 	echo "removed stale /etc/openwrt_release_baked from staging rootfs"
 fi
 
+# 0015-i386-time.patch is dropped: every hunk lives inside #ifdef __i386__,
+# which is not compiled on this x86_64 target, and upstream restructured
+# HgfsConvertFromNtTimeNsec() so the patch no longer applies at all.
+remove "$TOPDIR/feeds/packages/utils/open-vm-tools/patches/0015-i386-time.patch"
+
+# ... and the one patch that stops applying once the version moves.
+copy "$SRC/open-vm-tools/patches/0005-Use-configure-to-test-for-feature-instead-of-platfor.patch" \
+     "$TOPDIR/feeds/packages/utils/open-vm-tools/patches/0005-Use-configure-to-test-for-feature-instead-of-platfor.patch"
+
+# open-vm-tools: the feed pins 12.0.0 (2021); upstream is 13.1.10. Bump the
+# whole Makefile so the version, source name, hash and build dir stay in step.
+copy "$SRC/open-vm-tools/Makefile" \
+     "$TOPDIR/feeds/packages/utils/open-vm-tools/Makefile"
 # open-vm-tools: send logs to syslog at warning level instead of writing
 # 5 MB debug files into tmpfs.
 copy "$SRC/open-vm-tools/etc/vmware-tools/tools.conf" \
@@ -69,6 +93,15 @@ copy "$SRC/open-vm-tools/etc/vmware-tools/tools.conf" \
 #   sound stack      - a router has no audio role
 copy "$SRC/x86/Makefile" \
      "$TOPDIR/target/linux/x86/Makefile"
+
+# luci-mod-system flash view: offer "恢复出厂设置" on an ext4 root.
+# Upstream only shows the button when /proc/mtd has rootfs_data or /proc/mounts
+# has an overlayfs root, so a combined ext4 image never gets it -- and the stock
+# firstboot cannot reset such a system anyway. The override delegates to
+# /usr/sbin/factory-reset (base-files-extra), which restores a first-boot
+# snapshot. Everything else in the file is identical to the feed version.
+copy "$SRC/luci-mod-system/htdocs/luci-static/resources/view/system/flash.js" \
+     "$TOPDIR/feeds/luci/modules/luci-mod-system/htdocs/luci-static/resources/view/system/flash.js"
 
 # luci-app-adguardhome (ruFeng): honour a uci tcp_server switch. Upstream
 # hardcodes tcp_server=0, so DNS over TCP bypassed AdGuardHome entirely.

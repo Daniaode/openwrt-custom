@@ -115,7 +115,6 @@ return view.extend({
 
 			this.progressBlock(job),
 			this.proxySection(status),
-			this.settingsSection(),
 			this.ignoredSection(status)
 		]);
 
@@ -465,24 +464,6 @@ return view.extend({
 			]),
 			E('div', {}, [ save ])
 		]);
-	},
-
-	settingsSection: function() {
-		var m = new form.Map('online-update', _('Automatic checks'),
-			_('The background timer only refreshes the status. It never installs anything.'));
-
-		var s = m.section(form.NamedSection, 'main', 'online-update');
-		s.anonymous = true;
-
-		var o = s.option(form.Flag, 'check_enabled', _('Enable automatic checks'));
-		o.rmempty = false;
-
-		o = s.option(form.Value, 'auto_check_hours', _('Check interval (hours)'));
-		o.datatype = 'uinteger';
-		o.placeholder = '24';
-		o.default = '24';
-
-		return m.render();
 	},
 
 	ignoredSection: function(status) {

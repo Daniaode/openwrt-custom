@@ -1,0 +1,41 @@
+#!/bin/sh
+# Snapshot the shipped configuration on the very first boot, so that "恢复出厂
+# 设置" has something to restore to on an ext4 root (no /overlay, no /rom --
+# see /usr/sbin/factory-reset for why the stock firstboot cannot do it).
+#
+# Only on a writable root: on a squashfs image /usr is read-only and the stock
+# firstboot path is used instead, so a failure here is not an error.
+#
+# Nothing is written when a snapshot already exists. That means a device which
+# was sysupgraded keeps the snapshot from its first boot after the upgrade --
+# the helper reports the tag mismatch rather than silently pretending the
+# snapshot is the factory state of the running image.
+
+[ -n "$IPKG_INSTROOT" ] && exit 0
+
+D=/usr/lib/factory-defaults
+[ -s "$D/config.tar.gz" ] && exit 0
+
+mkdir -p "$D" 2>/dev/null || exit 0
+
+tmp="$D/.config.tar.gz.$$"
+if tar -czf "$tmp" -C / etc/config 2>/dev/null; then
+	mv -f "$tmp" "$D/config.tar.gz"
+else
+	rm -f "$tmp"
+	exit 0
+fi
+
+# AdGuardHome keeps its configuration outside uci.
+if [ -f /etc/AdGuardHome.yaml ]; then
+	tmp="$D/.adguard.tar.gz.$$"
+	if tar -czf "$tmp" -C / etc/AdGuardHome.yaml 2>/dev/null; then
+		mv -f "$tmp" "$D/adguard.tar.gz"
+	else
+		rm -f "$tmp"
+	fi
+fi
+
+cat /etc/online-update-current 2>/dev/null > "$D/image-tag" || true
+
+exit 0

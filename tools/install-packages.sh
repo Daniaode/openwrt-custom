@@ -83,6 +83,30 @@ for f in "$SRC"/packages/base-files-extra/keep.d/*; do
 	cp -f "$f" "$KD/$(basename "$f")"
 done
 
+# Whole-file additions for base-files (helpers, not uci-defaults). Kept in a
+# mirror so their permissions survive: an install script that has to be
+# executable must keep its mode, and cp without -p does not guarantee it.
+if [ -d "$SRC/packages/base-files-extra/root" ]; then
+	BF="$TOP/package/base-files/files"
+	BMAN="$BF/.extra-manifest"
+	if [ -f "$BMAN" ]; then
+		while read -r n; do
+			[ -n "$n" ] || continue
+			[ -f "$SRC/packages/base-files-extra/root/$n" ] || {
+				echo "pruning stale base-files extra $n"
+				rm -f "$BF/$n"
+			}
+		done < "$BMAN"
+	fi
+	( cd "$SRC/packages/base-files-extra/root" && find . -type f ) | while read -r n; do
+		n=${n#./}
+		mkdir -p "$BF/$(dirname "$n")"
+		cmp -s "$SRC/packages/base-files-extra/root/$n" "$BF/$n" || \
+			cp -f "$SRC/packages/base-files-extra/root/$n" "$BF/$n"
+	done
+	( cd "$SRC/packages/base-files-extra/root" && find . -type f ) | sed 's|^\./||' > "$BMAN"
+fi
+
 # luci-app-onliner carries a hard dependency on luci-app-wrtbwmon from its
 # upstream Makefile, but none of its Lua code references it: it only lists
 # ARP entries. Keeping the dependency installs a second per-IP accounting
@@ -92,5 +116,16 @@ ONLINER="$TOP/package/custom/luci-app-onliner/Makefile"
 if [ -f "$ONLINER" ] && grep -q '^LUCI_DEPENDS:=+luci-app-wrtbwmon' "$ONLINER"; then
 	sed -i 's|^LUCI_DEPENDS:=+luci-app-wrtbwmon$|LUCI_DEPENDS:=|' "$ONLINER"
 fi
+
+# Run each package's own build-time guards here, not from the package
+# Makefile. luci.mk defines Build/Compile itself and is included *after* any
+# define in the package Makefile, so `define Build/Compile` there is silently
+# replaced -- the guard never runs. That is how luci-app-online-update shipped
+# without its menu entry, its ACL or its executable bits: no sidebar entry, and
+# rpcd refused every call because the helper was 644.
+for t in "$SRC"/packages/*/tests/check-*.sh; do
+	[ -f "$t" ] || continue
+	sh "$t" || { echo "guard FAILED: $t" >&2; exit 1; }
+done
 
 echo "packages installed into $TOP"

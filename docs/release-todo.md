@@ -2,6 +2,30 @@
 
 发版（打 tag / 传 release 资产）前逐条核对，全部勾上再发。
 
+## 本版（2026-12-06 下午）—— v28-20261206
+
+- [x] 系统 → 备份/刷写固件：**恢复出厂设置**按钮现在会出现。上游只在
+      `/proc/mtd` 有 rootfs_data 或根是 overlayfs 时渲染它，本镜像的 ext4 根
+      两个条件都不满足，按钮从来没出现过；而且 stock `/sbin/firstboot` 在
+      ext4 上什么都不做（实测 rc=255、无输出）
+      - 新增 `/usr/sbin/factory-reset`：有 overlay 就交给 firstboot，否则解
+        `/usr/lib/factory-defaults/config.tar.gz`（首次开机快照）
+      - 新增 uci-defaults `99-factory-defaults` 拍快照
+      - `overrides/luci-mod-system/.../flash.js` 加 `reset_available`
+- [x] 在线更新恢复：三个原因叠在一起
+      - 整个包的可执行位丢了（`online-update`、`90-online-update`、两个
+        tests 都是 644）→ rpcd 报 helper missing
+      - `menu.d/luci-app-online-update.json` 和 `rpcd/acl.d/...json` **从来没进过
+        仓库**，所以侧栏没有入口
+      - `check-manifest.sh` 要求过 init.d 和 status include，但两者都不存在；
+        而 `Build/Compile` 被 luci.mk 覆盖，守卫根本没跑过
+      - 结果：去掉自动检查（要常驻进程），菜单/ACL 补上，守卫改到
+        `install-packages.sh` 里跑
+- [x] open-vm-tools 12.0.0 → 13.1.10（上游最新）：需要刷新 0005（idLinux.c
+      那段上游重写了）并删掉 0015（整段在 `#ifdef __i386__` 里，x86_64 根本不编）
+- [x] `91-enable-vmtoolsd` 改成只在 VMware guest 上启用
+- [ ] 构建、刷机、验收
+
 ## 本版（2026-12-06）—— 已发布 v27-20261206（测试版）
 
 - [x] 检测条件弹窗：可拖动（表单已经超出居中的弹窗），Ping 目标和 DNS 域名都

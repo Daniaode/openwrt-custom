@@ -25,7 +25,6 @@ uci -q get online-update.main >/dev/null 2>&1 || {
 	uci -q batch <<-EOT
 		set online-update.main=online-update
 		set online-update.main.check_enabled='1'
-		set online-update.main.auto_check_hours='24'
 		set online-update.main.keep_config='1'
 		set online-update.main.proxy_preset='ghfast'
 		set online-update.main.github_proxy=''
@@ -40,7 +39,7 @@ uci -q get online-update.main.github_proxy >/dev/null 2>&1 || \
 	uci -q set online-update.main.github_proxy=''
 uci -q commit online-update >/dev/null 2>&1
 
-/etc/init.d/online-update enable >/dev/null 2>&1
-/etc/init.d/online-update restart >/dev/null 2>&1
+# 这个包没有守护进程：页面每次打开自己查一次，定时检查那一套需要常驻
+# 进程，和「空载尽量低」的目标冲突，已经去掉。
 
 exit 0

@@ -1,0 +1,14 @@
+{
+	"admin/system/online-update": {
+		"title": "Online Update",
+		"order": 71,
+		"action": {
+			"type": "view",
+			"path": "system/online-update"
+		},
+		"depends": {
+			"acl": [ "luci-app-online-update" ],
+			"fs": { "/usr/sbin/online-update": "executable" }
+		}
+	}
+}

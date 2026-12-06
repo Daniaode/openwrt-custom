@@ -1,0 +1,89 @@
+#!/bin/sh
+# Restore the configuration to the state it had on the first boot.
+#
+# On a squashfs image this is delegated to the stock /sbin/firstboot: there is
+# an /overlay to erase, and the pristine copies of every conffile are still in
+# /rom afterwards.
+#
+# This image's x86 combined image has an ext4 root instead: no /overlay, no MTD
+# and no /rom, so the stock helper finds nothing to erase -- measured on the
+# test VM, /sbin/factoryreset exited 255 without printing a single line. LuCI
+# then never even showed the button, because view/system/flash.js only renders
+# it when /proc/mtd mentions "rootfs_data" or /proc/mounts shows
+# "overlayfs:/overlay / ".
+#
+# So on ext4 the reset is defined as "back to the config that was in /etc on
+# the first boot". 99-factory-defaults snapshots /etc/config into
+# /usr/lib/factory-defaults at that moment, and this script unpacks it back.
+# That is not the same as re-flashing: packages stay installed, the root
+# password is kept, and files outside /etc/config are left alone.
+#
+#   -y  do not ask for confirmation
+#   -n  do not reboot afterwards
+set -eu
+
+SNAP=/usr/lib/factory-defaults
+ASSUME_YES=0
+DO_REBOOT=1
+
+while getopts 'yn' o; do
+	case "$o" in
+		y) ASSUME_YES=1 ;;
+		n) DO_REBOOT=0 ;;
+		*) echo "usage: $0 [-y] [-n]" >&2; exit 2 ;;
+	esac
+done
+
+# squashfs / anything with a real overlay: let the stock helper do it.
+if [ -d /rom ] || grep -q '^overlayfs:/overlay / ' /proc/mounts 2>/dev/null; then
+	if [ "$DO_REBOOT" -eq 1 ]; then
+		exec /sbin/firstboot -y -r
+	fi
+	exec /sbin/firstboot -y
+fi
+
+if [ ! -s "$SNAP/config.tar.gz" ]; then
+	echo "ERROR=no-snapshot" >&2
+	exit 1
+fi
+
+if ! tar -tzf "$SNAP/config.tar.gz" >/dev/null 2>&1; then
+	echo "ERROR=snapshot-unreadable" >&2
+	exit 1
+fi
+
+if [ "$ASSUME_YES" -ne 1 ]; then
+	printf 'This erases /etc/config and restores the first-boot defaults. Continue? [N/y] '
+	read -r a
+	case "$a" in
+		y|Y|yes) ;;
+		*) echo "aborted"; exit 1 ;;
+	esac
+fi
+
+# A copy of what is about to be destroyed, in case the operator wants to diff
+# it afterwards. /tmp does not survive the reboot; say so instead of pretending
+# this is a backup.
+if tar -czf /tmp/config-before-reset.tar.gz -C / etc/config 2>/dev/null; then
+	echo "saved=/tmp/config-before-reset.tar.gz"
+fi
+
+rm -rf /etc/config
+mkdir -p /etc/config
+tar -xzf "$SNAP/config.tar.gz" -C /
+
+if [ -s "$SNAP/adguard.tar.gz" ]; then
+	tar -xzf "$SNAP/adguard.tar.gz" -C / 2>/dev/null || true
+fi
+
+# Runtime state that belongs to the old configuration and would otherwise be
+# picked up again: remote policy lists, interface bookkeeping.
+rm -rf /etc/multilink/remote 2>/dev/null || true
+rm -f /var/run/wanmgr/*.tsv 2>/dev/null || true
+
+sync
+echo "RESULT=restored"
+
+if [ "$DO_REBOOT" -eq 1 ]; then
+	reboot
+fi
