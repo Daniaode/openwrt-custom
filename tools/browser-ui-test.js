@@ -510,7 +510,7 @@ async function main() {
 				found: true,
 				label: b.textContent.trim(),
 				style: b.className,
-				section: (sec && sec.textContent || '').replace(/\s+/g, ' ').slice(0, 90)
+				section: (sec && sec.textContent || '').replace(/\\s+/g, ' ').slice(0, 90)
 			});
 		})()`);
 		let rj = {};
@@ -534,10 +534,14 @@ async function main() {
 			'/在线更新|Online Update/.test((document.body&&document.body.innerText||""))', 25000);
 		ouShown ? ok('在线更新页可打开') : bad('在线更新页没渲染');
 
-		const ouText = await evalIn(page,
-			'(document.body&&document.body.innerText||"").replace(/\\s+/g," ")');
 		if (ouShown) {
-			/v\d+-\d{8}/.test(ouText) ? ok('页面显示当前版本标签')
+			/* load() 里会真的查一次仓库（走代理时十几秒），版本行是查完才渲染的，
+			   侧栏的「在线更新」却立刻就在，所以必须等到标签出现再断言。 */
+			const hasTag = await waitFor(page,
+				'/v\\d+-\\d{8}/.test(document.body.innerText||"")', 45000);
+			const ouText = await evalIn(page,
+				'(document.body&&document.body.innerText||"").replace(/\\s+/g," ")');
+			hasTag ? ok('页面显示当前版本标签')
 				: bad('页面没有版本标签，开头：' + fmt(ouText.slice(0, 160)));
 			/检查|Check/.test(ouText) || /更新|Update/.test(ouText)
 				? ok('页面有检查/更新入口')

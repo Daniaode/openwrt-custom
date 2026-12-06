@@ -24,7 +24,7 @@
 - [x] open-vm-tools 12.0.0 → 13.1.10（上游最新）：需要刷新 0005（idLinux.c
       那段上游重写了）并删掉 0015（整段在 `#ifdef __i386__` 里，x86_64 根本不编）
 - [x] `91-enable-vmtoolsd` 改成只在 VMware guest 上启用
-- [ ] 构建、刷机、验收
+- [x] 构建、刷机、验收（见下方 v28 结果）
 
 ## 本版（2026-12-06）—— 已发布 v27-20261206（测试版）
 
@@ -165,3 +165,20 @@ release id 470703730，`ext4-combined.img.gz` sha256
 
 - `v24-20261202` 不含 ADG 四项修复，用那个镜像重刷会让 DNS 重定向退回
   「仅 IPv4 + 仅 UDP」，IPv6 客户端 DNS 直接不可用。确认该资产不再被引用。
+
+### v28 结果（2026-12-06 12:xx 实测）
+
+- 镜像：`openwrt-x86-64-generic-ext4-combined.img.gz` sha256
+  `83ab8e057da877b5a6a150a132003609db177a318a880dd34e5ea56092e987eb`
+  （第一次构建 `7d464be3…` 作废：factory-reset 用 `[ -d /rom ]` 判断 overlay，
+  而 base-files 在 ext4 上也建了一个空 /rom，于是走了 stock 路径、什么都不做）
+- 设备侧 `verify-v28.sh`：24 PASS / 0 FAIL；`RESET_GO=1` 真跑重置：12 / 0
+- `verify-multilink.sh all`：45 PASS / 0 FAIL（balance 20/0，dial 59/0）
+- 浏览器（headless Chrome，走 SSH 隧道）：45 PASS / 0 FAIL
+- 一个已知的测试自身问题：模板字符串里的 `/\s+/` 会被 JS 吃掉反斜杠，
+  变成 `/s+/`，把正文里的 s 全换成空格——断言别写成那样
+
+### 空载（v28）
+
+见 release body。要点：测量期间的 gexec 轮询本身会把 1 分钟负载抬到
+0.08~0.10，静止测（30 分钟不碰机器）才是 0.03~0.05。
