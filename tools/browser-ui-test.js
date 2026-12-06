@@ -492,6 +492,66 @@ async function main() {
 			// 没有会话时表格里只有一行「暂无会话」
 			ok('当前没有多拨会话，跳过重连按钮断言');
 		}
+		// --- 7. 系统 → 备份/刷写固件：恢复出厂设置按钮 -------------------
+		// ext4 组合镜像没有 /overlay，也没有 /rom，上游的 has_rootfs_data 判据
+		// 两个都不满足，所以按钮原来从不渲染。这里断言它真的出现。
+		page.events.length = 0;
+		await page.send('Page.navigate', { url: BASE + '/cgi-bin/luci/admin/system/flash' });
+		const flashShown = await waitFor(page,
+			'/备份|Flash|刷写/.test((document.body&&document.body.innerText||""))', 25000);
+		flashShown ? ok('备份/刷写固件页可打开') : bad('备份/刷写固件页没渲染');
+
+		const resetBtn = await evalIn(page, `(() => {
+			const bs = Array.from(document.querySelectorAll('button'));
+			const b = bs.find(x => /恢复出厂设置|Perform reset|执行重置/.test(x.textContent));
+			if (!b) return JSON.stringify({ found: false, all: bs.map(x => x.textContent.trim()).slice(0, 12) });
+			const sec = b.closest('.cbi-section');
+			return JSON.stringify({
+				found: true,
+				label: b.textContent.trim(),
+				style: b.className,
+				section: (sec && sec.textContent || '').replace(/\s+/g, ' ').slice(0, 90)
+			});
+		})()`);
+		let rj = {};
+		try { rj = JSON.parse(resetBtn); } catch (e) {}
+		rj.found ? ok('「恢复出厂设置」按钮已渲染（' + rj.label + '）')
+			: bad('「恢复出厂设置」按钮没有渲染，页面按钮：' + (rj.all || []).join(' / '));
+		if (rj.found) {
+			rj.section && /备份|Restore|恢复/.test(rj.section)
+				? ok('按钮位于「恢复」分区内')
+				: bad('按钮不在恢复分区（' + rj.section + '）');
+		}
+
+		const flashErrs = (await collectErrors());
+		flashErrs.length ? bad('备份页报错 ' + fmt(flashErrs[0])) : ok('备份页无 JS 异常');
+
+		// --- 8. 系统 → 在线更新 -------------------------------------------
+		// 这个页面整整丢了两个月：包的可执行位没了、menu.d 和 acl.d 从来没进仓库。
+		page.events.length = 0;
+		await page.send('Page.navigate', { url: BASE + '/cgi-bin/luci/admin/system/online-update' });
+		const ouShown = await waitFor(page,
+			'/在线更新|Online Update/.test((document.body&&document.body.innerText||""))', 25000);
+		ouShown ? ok('在线更新页可打开') : bad('在线更新页没渲染');
+
+		const ouText = await evalIn(page,
+			'(document.body&&document.body.innerText||"").replace(/\\s+/g," ")');
+		if (ouShown) {
+			/v\d+-\d{8}/.test(ouText) ? ok('页面显示当前版本标签')
+				: bad('页面没有版本标签，开头：' + fmt(ouText.slice(0, 160)));
+			/检查|Check/.test(ouText) || /更新|Update/.test(ouText)
+				? ok('页面有检查/更新入口')
+				: bad('页面没有检查/更新入口');
+		}
+		const menuEntry = await evalIn(page, `(() => {
+			const t = (document.body&&document.body.innerText||'');
+			return /在线更新|Online Update/.test(t);
+		})()`);
+		menuEntry ? ok('侧栏/页面出现「在线更新」入口') : bad('找不到「在线更新」入口');
+
+		const ouErrs = (await collectErrors());
+		ouErrs.length ? bad('在线更新页报错 ' + fmt(ouErrs[0])) : ok('在线更新页无 JS 异常');
+
 	} finally {
 		cleanup();
 	}

@@ -35,7 +35,12 @@ while getopts 'yn' o; do
 done
 
 # squashfs / anything with a real overlay: let the stock helper do it.
-if [ -d /rom ] || grep -q '^overlayfs:/overlay / ' /proc/mounts 2>/dev/null; then
+#
+# The test is the overlayfs mount, not the presence of /rom: base-files creates
+# an empty /rom with a `note` file even on an ext4 image that has no overlay at
+# all, so `[ -d /rom ]` is true everywhere and sent every reset down the stock
+# path, which then did nothing (rc=255, no output).
+if grep -q '^overlayfs:/overlay / ' /proc/mounts 2>/dev/null; then
 	if [ "$DO_REBOOT" -eq 1 ]; then
 		exec /sbin/firstboot -y -r
 	fi
