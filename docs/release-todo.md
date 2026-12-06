@@ -182,3 +182,8 @@ release id 470703730，`ext4-combined.img.gz` sha256
 
 见 release body。要点：测量期间的 gexec 轮询本身会把 1 分钟负载抬到
 0.08~0.10，静止测（30 分钟不碰机器）才是 0.03~0.05。
+
+已发布：<https://github.com/Daniaode/openwrt-x86/releases/tag/v28-20261206>
+release id 470934877，`ext4-combined.img.gz` sha256
+`83ab8e057da877b5a6a150a132003609db177a318a880dd34e5ea56092e987eb`，
+manifest sha256 `98fd56f6348daa7948106f6ccc67d866fef975d2ae7a356f8c527913349164df`。
