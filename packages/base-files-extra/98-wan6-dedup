@@ -1,0 +1,41 @@
+#!/bin/sh
+# PPPoE 上只留一个 DHCPv6 客户端。
+#
+# wan=pppoe 且 wan.ipv6=auto 时，ppp6-up 会自己注册一个 dhcpv6 客户端
+# （wan_6）；如果 wan6 也被绑到 @wan，同一个 PPP 会话上就有两个 odhcp6c
+# 在要 IA_PD。运营商各自回一个前缀，LAN 就同时挂两个（旧的那个 deprecated），
+# 谁先续约谁就改写 LAN 的地址——这就是"IPv6 地址一直在变"。
+#
+# 保留 wan6：mwan3、防火墙 zone、passwall 都按这个名字引用它。关掉自动的那
+# 个，客户端数量回到 1。wan6 被禁用时不动，否则会一个客户端都不剩。
+#
+# uci-defaults：装机时执行一次，升级后也会再执行一次，所以老配置里已经存在
+# 的重复客户端会在下次升级开机时被清掉。
+
+[ -n "$IPKG_INSTROOT" ] && exit 0
+
+[ "$(uci -q get network.wan.proto)" = "pppoe" ] || exit 0
+uci -q get network.wan6 >/dev/null 2>&1 || exit 0
+[ "$(uci -q get network.wan6.proto)" = "dhcpv6" ] || exit 0
+[ "$(uci -q get network.wan6.disabled)" = "1" ] && exit 0
+
+changed=0
+
+# wan6 绑在裸网卡上时它也拿不到 PPP 会话里的 IPv6，先纠正到 @wan。
+case "$(uci -q get network.wan6.device)" in
+	@wan) ;;
+	eth*|"")
+		uci -q set network.wan6.device='@wan'
+		changed=1
+		logger -t wan6-dedup "wan6 rebound to @wan (pppoe)"
+		;;
+esac
+
+if [ "$(uci -q get network.wan.ipv6)" != "0" ]; then
+	uci -q set network.wan.ipv6='0'
+	changed=1
+	logger -t wan6-dedup "wan.ipv6=0: wan6 is the only DHCPv6 client (no duplicate wan_6)"
+fi
+
+[ "$changed" = "1" ] && uci -q commit network
+exit 0

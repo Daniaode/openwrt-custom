@@ -187,3 +187,31 @@ release id 470703730，`ext4-combined.img.gz` sha256
 release id 470934877，`ext4-combined.img.gz` sha256
 `83ab8e057da877b5a6a150a132003609db177a318a880dd34e5ea56092e987eb`，
 manifest sha256 `98fd56f6348daa7948106f6ccc67d866fef975d2ae7a356f8c527913349164df`。
+
+### v29：IPv6 前缀反复变动（在 192.168.8.1 上定位）
+
+现象：LAN 地址频繁换前缀，`br-lan` 长期挂着一个 deprecated 地址。
+
+两个原因叠在一起：
+
+1. **PPPoE 上两个 DHCPv6 客户端**。`wan.ipv6=auto` 让 `ppp6-up` 注册
+   `wan_6`，而 `wan6`（早期 fix-ipv6 把它绑到了 `@wan`）也在跑 odhcp6c。
+   实测两个进程：`-P0 -t120`（wan_6）与 `-P0 -k -t120`（wan6），父进程都是
+   netifd。各拿一个 PD，LAN 同时挂两个 /62。
+   修法：`98-wan6-dedup`（uci-defaults，装机和升级各跑一次）在 pppoe +
+   `wan6.proto=dhcpv6` + 未禁用时设 `wan.ipv6=0`，只留 wan6。
+   实测重拨后 `odhcp6c` 2→1，wan6 立刻拿到地址与 /62，LAN 前缀不变。
+
+2. **linkmon 的 IPv6 自愈把链路拨进死循环**。pppoe 分支是 ifdown/ifup 整条
+   会话，必然换 PD；而 IPv6 起来要 30~180 秒，原判定是「1 次失败 + 60 秒
+   宽限」。日志里 07:26:41 / 07:27:15 / 07:29:49 连拨三次。
+   修法：连续 2 次失败才动作、动作后 180 秒静默、两次动作间隔 300 秒、
+   pppoe 每次故障只重拨一次、IPv4 也断时不碰 IPv6。
+
+顺带查明：`packages/base-files-extra/fix-ipv6.init` 是归档件（commit
+`ba96be5` 明确写了 archive），install-packages.sh 不会安装它，改它对镜像无效。
+设备上那份是旧镜像装的，仍在 /etc/init.d/fix-ipv6 里跑。所以去重逻辑必须放进
+`[0-9][0-9]-*` 的 uci-defaults。
+
+注意：poppoe 重拨会换公网 IPv4，连着这台机器的隧道要断 2~3 分钟才恢复；下次
+做这类实验前先把命令丢后台，别把 ssh 挂在上面。

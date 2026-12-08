@@ -229,7 +229,14 @@ main() {
 	[ "$uptime_now" -lt "$period" ] && sleep $(( period - uptime_now ))
 
 	local down_since=0 stage_done=0 wan last_family
-	local v6_fail_since=0 v6_tries=0
+	# IPv6 repair state. A single failed probe is noise -- the delegated
+	# prefix may be mid-renumber, a DNS answer may be missing -- so act only
+	# after two consecutive failures. Every action is followed by a settle
+	# window: PPPoE needs 30-180s to come back with a prefix, and deciding
+	# inside that window is what turns one bad minute into a redial loop,
+	# with a fresh PD (and a LAN renumbering) on every attempt.
+	local v6_fail_since=0 v6_fails=0 v6_actions=0
+	local v6_next_action=0 v6_ignore_until=0
 	local NOW
 
 	log "started: period=${period}s ping=${pingperiod}s family=$family reboot_enable=$reboot_enable"
@@ -293,24 +300,37 @@ main() {
 			fi
 		fi
 
-		# IPv6 repair, independent of the IPv4 verdict: with IPv6 probing on, a
-		# v6-only failure still re-triggers upstream IPv6 acquisition instead of
-		# waiting for IPv4 to break too. Capped at three attempts per outage so a
-		# provider that simply has no IPv6 does not cause an endless renew loop.
-		if [ "$v6_ok" = "0" ]; then
+		# IPv6 repair, for a v6-only failure: IPv4 is fine, but the prefix or the
+		# address is gone. Debounced and rate-limited (see the state notes at
+		# the top of the loop) so the repair itself cannot become the outage.
+		if [ "$v6_ok" = "0" ] && [ "$v4_ok" != "0" ] && [ "$NOW" -ge "$v6_ignore_until" ]; then
 			if [ "$v6_fail_since" -eq 0 ]; then
 				v6_fail_since="$NOW"
-				v6_tries=0
-				log "ipv6 unreachable (wan=$wan dev=${dev:-?}) failed:$STATE_LAST_FAILED"
+				v6_fails=0
+				v6_actions=0
 			fi
-			if [ $(( NOW - v6_fail_since )) -ge "$grace_ifup" ] && [ "$v6_tries" -lt 3 ]; then
-				v6_tries=$(( v6_tries + 1 ))
-				v6_renew "$wan"
+			v6_fails=$(( v6_fails + 1 ))
+			[ "$v6_fails" -eq 1 ] && \
+				log "ipv6 unreachable (wan=$wan dev=${dev:-?}) failed:$STATE_LAST_FAILED"
+			if [ "$v6_fails" -ge 2 ] && [ "$NOW" -ge "$v6_next_action" ]; then
+				# PPPoE gets exactly one redial per outage: a second one lands in
+				# the same provider state and only costs the LAN another prefix.
+				local v6_max=3
+				[ "$(uci -q get "network.$wan.proto")" = "pppoe" ] && v6_max=1
+				if [ "$v6_actions" -lt "$v6_max" ]; then
+					v6_actions=$(( v6_actions + 1 ))
+					v6_next_action=$(( NOW + 300 ))
+					v6_ignore_until=$(( NOW + 180 ))
+					v6_renew "$wan"
+				fi
 			fi
 		elif [ "$v6_ok" = "1" ] && [ "$v6_fail_since" -ne 0 ]; then
 			log "ipv6 recovered after $(( NOW - v6_fail_since ))s (wan=$wan)"
 			v6_fail_since=0
-			v6_tries=0
+			v6_fails=0
+			v6_actions=0
+			v6_next_action=0
+			v6_ignore_until=0
 		fi
 
 		if [ "$up" -eq 0 ]; then
