@@ -233,3 +233,19 @@ release id 473159882（正式版，非 prerelease），5 个资产 201；
 `ext4-combined.img.gz` sha256
 `332296894915473be8b121d0c1cd51528bc80ee7a8b68c6fc7289fd4481fffd0`，
 manifest 561 行 sha256 `98fd56f6…`。
+
+### 发版后的主页同步（v29 起固定步骤）
+
+发布资产之后必须同步 GitHub 主页仓库 `Daniaode/openwrt-x86`，否则首页还停在旧版本：
+
+```sh
+./tools/sync-release-repo.sh v29-20261208 R26.12.8 --push
+```
+
+脚本只做机械部分：`manifest/`、`RELEASE_SHA256SUMS`、README「当前版本」表
+（版本标识 / baked tag / 包总数 / kmod / luci-app / 中文语言包）。
+README 正文（开头那段"最新为 vNN…"、「本版重点」）和 `RELEASE_NOTES.md`
+是叙述，脚本不猜，手工写。
+
+`DISTRIB_REVISION` 由构建日期决定（`R<yy>.<mm>.<d>`），所以脚本要显式传，
+不要从 `version.buildinfo` 取（那是 `r8201-<sha>`，不是这个值）。
