@@ -41,11 +41,14 @@ phase_ou() {
 
 	chk "helper 能回答 status" "/usr/sbin/online-update status | grep -q '^CURRENT='"
 	cur=$(/usr/sbin/online-update status 2>/dev/null | sed -n 's/^CURRENT=//p')
-	case "$cur" in
-		v28-*) ok "内置版本标签是 $cur" ;;
-		*) bad "内置版本标签不对：'$cur'" ;;
-	esac
-
+	# 只校验格式和序号下限：每次发版都会改这个标签，写死 v28 会把
+	# 下一版的验收判成失败。
+	seq=$(echo "$cur" | sed -n 's/^v\([0-9][0-9]*\)-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]$/\1/p')
+	if [ -n "$seq" ] && [ "$seq" -ge 28 ]; then
+		ok "内置版本标签是 $cur（序号 $seq ≥ 28）"
+	else
+		bad "内置版本标签不对：'$cur'"
+	fi
 	# rpcd 这一层：helper 不在 allowlist 里时前端只看到 "command not allowed"
 	chk "rpcd 分族已注册" "ubus list luci.online-update | grep -q luci.online-update"
 	chk "rpcd 允许 status 动词" \

@@ -215,3 +215,15 @@ manifest sha256 `98fd56f6348daa7948106f6ccc67d866fef975d2ae7a356f8c527913349164d
 
 注意：poppoe 重拨会换公网 IPv4，连着这台机器的隧道要断 2~3 分钟才恢复；下次
 做这类实验前先把命令丢后台，别把 ssh 挂在上面。
+
+#### v29 交付
+
+- `98-wan6-dedup` 进镜像（base-files uci-defaults，装机和升级各跑一次）
+- `packages/linkmon/files/linkmon.sh` 去抖；**该包不在镜像里**（上一轮空载优化
+  移除了 `luci-app-linkmon`，daemon 也没启用），修复留给将来重新启用时用
+- `verify-v28.sh` 的内置标签断言改成「格式 + 序号 ≥ 28」，否则每次发版都会
+  把下一版判成 FAIL
+- `verify-v29.sh`：去重脚本用桩 `uci` 跑本体，覆盖 pppoe 修改、非 pppoe 不动、
+  wan6 禁用不动、幂等四种情况
+- 验收（刷 v29 的 lede-openwrt）：v29 7/0、v28 回归 24/0、多链路 45/0、
+  浏览器 45/0
