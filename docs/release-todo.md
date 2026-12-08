@@ -227,3 +227,9 @@ manifest sha256 `98fd56f6348daa7948106f6ccc67d866fef975d2ae7a356f8c527913349164d
   wan6 禁用不动、幂等四种情况
 - 验收（刷 v29 的 lede-openwrt）：v29 7/0、v28 回归 24/0、多链路 45/0、
   浏览器 45/0
+
+已发布：<https://github.com/Daniaode/openwrt-x86/releases/tag/v29-20261208>
+release id 473159882（正式版，非 prerelease），5 个资产 201；
+`ext4-combined.img.gz` sha256
+`332296894915473be8b121d0c1cd51528bc80ee7a8b68c6fc7289fd4481fffd0`，
+manifest 561 行 sha256 `98fd56f6…`。
