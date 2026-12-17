@@ -301,4 +301,7 @@ LAN:53 -> iptables(ADG redirect) -> AdGuardHome:5553 -> 127.0.0.1:53 dnsmasq
   两次均未复现（rpcd 一直健康）。怀疑是首次开机 uci-defaults 阶段重启
   AdGuardHome 与 rpcd 启动的时序问题，未能复现，先记录。
 
-测试版已发布（prerelease）：待填
+测试版已发布（prerelease）：
+<https://github.com/Daniaode/openwrt-x86/releases/tag/v30-20261218>
+release id 486728838，5 个资产 201；`ext4-combined.img.gz` sha256
+`10b70f94…`，manifest 561 行 sha256 `98fd56f6…`（与 v29 相同，包集合没变）。
