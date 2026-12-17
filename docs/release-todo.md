@@ -281,3 +281,24 @@ LAN:53 -> iptables(ADG redirect) -> AdGuardHome:5553 -> 127.0.0.1:53 dnsmasq
   redirect 不动 / 无 passwall 只改上游）+ 运行时链路断言（含 netns LAN 侧查询）
 
 验收：见下方结果。
+
+#### v30 交付与验收
+
+- 镜像 `openwrt-x86-64-generic-ext4-combined.img.gz` sha256
+  `10b70f9433a71477c344e009399c0d4de268879f3613b0e274fe5d295721af6b`
+  （197,600,160 字节，md5 `ffe0b4ed1022591b8b95a55a6f773b3a`）
+- 升级路径验证：刷机前把测试机改回坏配置（passwall `dns_redirect=1`、
+  yaml 上游 223.5.5.5），刷 v30 后首次开机自动修正为 `dns_redirect=0`、
+  上游 `127.0.0.1:53`
+- 运行时守卫：passwall `dns_redirect=1` + restart → 被压回 0（`PSW_DNS` 空）；
+  yaml 上游 223.5.5.5 + restart AdGuardHome → 改回 `127.0.0.1:53`
+- 验收：verify-v30 16/0、verify-v28 回归 24/0、verify-v29 回归 3/0；
+  LAN 侧 `www.youtube.com` → 142.251.150.4（真实 IP）、`www.google.com` 经代理
+  200、`www.baidu.com` 直连 200、`doubleclick.net` → 0.0.0.0
+- 注意（首刷后一次）：第一次刷完 v30 后 rpcd 卡死（`ubus call uci/session`
+  全部超时，rpcd 阻塞在 pipe 读），passwall 的 lua 读不到 uci → hysteria
+  配置生成为空、没起来；`/etc/init.d/rpcd restart` 后恢复，随后重启整机
+  两次均未复现（rpcd 一直健康）。怀疑是首次开机 uci-defaults 阶段重启
+  AdGuardHome 与 rpcd 启动的时序问题，未能复现，先记录。
+
+测试版已发布（prerelease）：待填
