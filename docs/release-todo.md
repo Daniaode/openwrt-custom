@@ -249,3 +249,35 @@ README 正文（开头那段"最新为 vNN…"、「本版重点」）和 `RELEA
 
 `DISTRIB_REVISION` 由构建日期决定（`R<yy>.<mm>.<d>`），所以脚本要显式传，
 不要从 `version.buildinfo` 取（那是 `r8201-<sha>`，不是这个值）。
+
+## 本版（2026-12-18）—— v30-20261218（测试版）：AdGuardHome + PassWall DNS 冲突
+
+背景：固件默认（`93-adguardhome-unify`）打开 AdGuardHome 且是「重定向 53 端口到
+AdGuardHome」模式；再启用 PassWall 导入 hy2 节点后，两者都在抢 53：
+
+- **PassWall 赢**：它的 nft 链挂在 `dstnat-1`（比 iptables nat 的 `dstnat` 早），
+  `dns_redirect=1`（PassWall 默认）时先把 LAN:53 劫到自己的 dnsmasq(11400)，
+  AdGuardHome 一个查询都收不到（iptables 计数不涨），过滤静默失效。
+- **AdGuardHome 赢**（`dns_redirect=0`，192.168.8.1 上就是 0）：AdGuardHome 拿到
+  查询后直接发自己的上游（223.5.5.5 等），绕过 chinadns-ng。实测
+  `www.youtube.com` 解析到 `69.171.235.22`（污染 IP），chinadns-ng 的
+  1.1.1.1:53 转发计数不动 → `psw_gfw` / `psw_chn` 集合填不上，分流失效。
+
+修法：固定成一条链，两边都不丢：
+
+```
+LAN:53 -> iptables(ADG redirect) -> AdGuardHome:5553 -> 127.0.0.1:53 dnsmasq
+       -> chinadns-ng:15353（passwall 开着） / ISP DNS（关着）
+```
+
+- 新增 `/usr/sbin/dns-stack-sync`（`packages/base-files-extra/root`）：AdGuardHome
+  启用且 redirect 模式时，把 yaml 的 `upstream_dns` 改成 `127.0.0.1:53`，并把
+  `passwall.@global[0].dns_redirect` 设 0；幂等，非 redirect 模式不动
+- `93-adguardhome-unify` 末尾调用它（升级后首次开机就会修正）
+- `overrides/adguardhome/etc/init.d/AdGuardHome`：`start_service` 起进程前调用
+- `overrides/passwall/etc/init.d/passwall`：`start`/`restart` 读配置前调用
+  （用户手动把「DNS 重定向」打开也会被压回 0）
+- `tools/verify-v30.sh`：桩 uci 单测（改上游 / 压 dns_redirect / 幂等 / 非
+  redirect 不动 / 无 passwall 只改上游）+ 运行时链路断言（含 netns LAN 侧查询）
+
+验收：见下方结果。

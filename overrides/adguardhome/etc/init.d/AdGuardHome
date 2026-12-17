@@ -443,6 +443,9 @@ start_service() {
 		_do_redirect 0
 		return
 	fi
+	# Keep the DNS chain coherent with PassWall: we forward to the local
+	# dnsmasq, and PassWall must not hijack LAN:53 away from us.
+	[ -x /usr/sbin/dns-stack-sync ] && /usr/sbin/dns-stack-sync
 	#what need to do before reload
 	config_get workdir $CONFIGURATION workdir "/usr/bin/AdGuardHome"
 

@@ -1,0 +1,68 @@
+#!/bin/sh
+# AdGuardHome（redirect 模式）和 PassWall 各有一套 53 端口劫持，同时打开时
+# 谁赢都有一边失效：
+#
+#   * PassWall 的 nft 链挂在 dstnat-1（比 iptables nat 的 dstnat 早），
+#     dns_redirect=1 时它先把 LAN:53 劫到自己的 dnsmasq(11400)，AdGuardHome
+#     一个查询都收不到，过滤静默失效；
+#   * 把 PassWall 的重定向关掉（dns_redirect=0），AdGuardHome 拿到查询后
+#     直接发往它自己的上游（223.5.5.5 等），绕过 chinadns-ng：
+#     被墙域名拿到污染 IP，psw_gfw / psw_chn 集合也填不上，分流失效。
+#
+# 这里固定成一条链，两边都不丢：
+#   LAN:53 -> iptables(ADG redirect) -> AdGuardHome:5553（过滤）
+#         -> 127.0.0.1:53 dnsmasq -> chinadns-ng:15353（passwall 开着时）
+#                                  / ISP DNS（passwall 关着时）
+#
+# 两件事：
+#   1. AdGuardHome 的 upstream_dns 固定为 127.0.0.1:53（dnsmasq）；
+#   2. PassWall 的 dns_redirect=0（不劫持 LAN:53，改挂到 dnsmasq 上，
+#      app.sh 会写 /tmp/dnsmasq.d/dnsmasq-passwall.conf）。
+#
+# 只在 AdGuardHome 启用且 redirect 模式时生效，其它模式不动；幂等。
+
+CONFIGURATION=AdGuardHome
+
+[ -n "$IPKG_INSTROOT" ] && exit 0
+
+enabled=$(uci -q get "$CONFIGURATION.@$CONFIGURATION[0].enabled" 2>/dev/null)
+redirect=$(uci -q get "$CONFIGURATION.@$CONFIGURATION[0].redirect" 2>/dev/null)
+[ "$enabled" = "1" ] && [ "$redirect" = "redirect" ] || exit 0
+
+changed=0
+
+# 1) AdGuardHome 上游 -> 本机 dnsmasq
+cfg=$(uci -q get "$CONFIGURATION.@$CONFIGURATION[0].configpath" 2>/dev/null)
+[ -n "$cfg" ] || cfg=/etc/AdGuardHome.yaml
+if [ -f "$cfg" ]; then
+	# 先看当前 upstream_dns 是不是只有 127.0.0.1:53，是就不动文件（免得每次启动刷 mtime）
+	cur=$(awk '
+		/^  upstream_dns:/ { inb = 1; next }
+		inb && /^    - / { print; next }
+		inb { exit }
+	' "$cfg")
+	if [ "$cur" != "    - 127.0.0.1:53" ]; then
+		if awk '
+			/^  upstream_dns:/ { print; print "    - 127.0.0.1:53"; skip = 1; next }
+			skip && /^    - / { next }
+			skip { skip = 0 }
+			{ print }
+		' "$cfg" > "$cfg.new" && mv "$cfg.new" "$cfg"; then
+			chmod 600 "$cfg"
+			changed=1
+			logger -t dns-stack-sync "AdGuardHome upstream_dns -> 127.0.0.1:53 (dnsmasq)"
+		fi
+	fi
+fi
+
+# 2) PassWall 不劫持 LAN:53（dns_redirect 缺省为 1，没写也要补 0）
+if [ -n "$(uci -q get passwall.@global[0] 2>/dev/null)" ]; then
+	if [ "$(uci -q get passwall.@global[0].dns_redirect 2>/dev/null)" != "0" ]; then
+		uci set passwall.@global[0].dns_redirect='0'
+		uci commit passwall
+		changed=1
+		logger -t dns-stack-sync "PassWall dns_redirect -> 0 (DNS 交给 dnsmasq，不再抢 LAN:53)"
+	fi
+fi
+
+exit 0

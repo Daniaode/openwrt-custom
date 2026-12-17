@@ -67,6 +67,10 @@ fi
 # The upstream package's sample config is not used by anything here.
 rm -rf /etc/adguardhome
 
+# Align the DNS chain with PassWall (AdGuardHome upstream -> dnsmasq, and
+# PassWall must not hijack LAN:53 away from AdGuardHome). See dns-stack-sync.
+[ -x /usr/sbin/dns-stack-sync ] && /usr/sbin/dns-stack-sync
+
 /etc/init.d/AdGuardHome enable >/dev/null 2>&1
 /etc/init.d/AdGuardHome restart >/dev/null 2>&1
 

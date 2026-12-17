@@ -108,4 +108,10 @@ copy "$SRC/luci-mod-system/htdocs/luci-static/resources/view/system/flash.js" \
 copy "$SRC/adguardhome/etc/init.d/AdGuardHome" \
      "$TOPDIR/package/luci-app-adguardhome-rufeng/root/etc/init.d/AdGuardHome"
 
+# luci-app-passwall: run dns-stack-sync before the app reads its config. With
+# AdGuardHome in redirect mode both services claim LAN:53; whichever wins
+# disables the other (see /usr/sbin/dns-stack-sync in base-files-extra).
+copy "$SRC/passwall/etc/init.d/passwall" \
+     "$TOPDIR/feeds/luci/applications/luci-app-passwall/root/etc/init.d/passwall"
+
 echo "overrides applied"
