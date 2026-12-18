@@ -355,3 +355,15 @@ chinadns-ng 远程 DNS（142.251.x 真实 IP）、curl google 200 / baidu 200。
 - 踢下线后仍显示在线：`online` 来自 `/proc/net/arp`（踢下线只 drop 包，ARP
   条目还在）。live.awk 读 uci 的 kick 段（未过期）：`online=false` + 新增
   `kicked:true`；JS 显示「已踢出」徽章且不计入在线数。
+
+#### v31 验收结果（lede-openwrt，v30 -> v31 升级）
+
+- 镜像 `openwrt-x86-64-generic-ext4-combined.img.gz` sha256
+  `dd98f50f11f3cb9390cb6055e397a8b74f1d4ea87e9fef46687d7c2a4d0582ae`
+  （198,130,425 字节，md5 `bd24c5d997571c0e00fd40bc358d940b`）
+- 版本：passwall 26.12.13-r1、adguardhome 1.0.2-1（二进制 v1.0.2）、xray-core 26.11.9-2、
+  sing-box 1.14.10-1、mihomo 1.19.35-2、hysteria 2.14.1-1
+- verify-v31：26/0（桩 uci 单测 8 + 运行时 14 + speedlimit 4）
+- verify-v28：24/0；verify-v29：3/0；浏览器 45/0
+- speedlimit 实测：`speedlimit set 192.168.1.50 down=10 up=5` 后 live.json down=10/up=5、
+  tc class 2500Kbit/10Mbit；kick 后 live.json `online:false,"kicked":true`、ping 100% 丢包

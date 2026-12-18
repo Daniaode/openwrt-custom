@@ -19,23 +19,34 @@ cat > $T/bin/uci <<'UCI'
 #!/bin/sh
 [ "$1" = "-q" ] && shift
 key="$*"
+state=/tmp/v31-unit/state
+kf() { echo "$state/$(echo "$1" | tr './[]@' '______')"; }
 case "$key" in
 	set\ *)
 		echo "SET $key" >> /tmp/v31-unit/sets
+		kv=${key#set }; k=${kv%%=*}; v=${kv#*=}
+		mkdir -p "$state"; printf '%s' "$v" > "$(kf "$k")"
 		;;
 	delete\ *)
 		echo "DEL $key" >> /tmp/v31-unit/sets
+		rm -f "$(kf "${key#delete }")"
 		;;
 	commit*) echo "COMMIT $key" >> /tmp/v31-unit/sets ;;
-	*AdGuardHome\[0\].enabled)    echo "${STUB_ADG_ENABLED:-1}" ;;
-	*AdGuardHome\[0\].redirect)   echo "${STUB_ADG_REDIRECT:-redirect}" ;;
-	*AdGuardHome\[0\].configpath) echo "${STUB_ADG_CFG:-/tmp/v31-unit/AdGuardHome.yaml}" ;;
-	*passwall.@global\[0\].enabled)        echo "${STUB_PW_ENABLED:-1}" ;;
-	*passwall.@global\[0\].dns_redirect)   echo "${STUB_PW_DNSREDIR:-1}" ;;
-	*passwall.@global\[0\].direct_dns_mode) echo "${STUB_PW_DDM:-}" ;;
-	*passwall.@global\[0\].direct_dns)      echo "${STUB_PW_DD:-}" ;;
-	*passwall.@global\[0\].chinadns_ng_default_tag) echo "${STUB_PW_TAG:-none}" ;;
-	*passwall.@global\[0\])       [ "${STUB_NO_PASSWALL:-0}" = "1" ] && exit 1; echo global ;;
+	get\ *)
+		k=${key#get }; f=$(kf "$k")
+		if [ -f "$f" ]; then cat "$f"; exit 0; fi
+		case "$k" in
+			*AdGuardHome\[0\].enabled)    echo "${STUB_ADG_ENABLED:-1}" ;;
+			*AdGuardHome\[0\].redirect)   echo "${STUB_ADG_REDIRECT:-redirect}" ;;
+			*AdGuardHome\[0\].configpath) echo "${STUB_ADG_CFG:-/tmp/v31-unit/AdGuardHome.yaml}" ;;
+			*passwall.@global\[0\].enabled)            echo "${STUB_PW_ENABLED:-1}" ;;
+			*passwall.@global\[0\].dns_redirect)       echo "${STUB_PW_DNSREDIR:-1}" ;;
+			*passwall.@global\[0\].direct_dns_mode)    echo "${STUB_PW_DDM:-}" ;;
+			*passwall.@global\[0\].direct_dns)         echo "${STUB_PW_DD:-}" ;;
+			*passwall.@global\[0\].chinadns_ng_default_tag) echo "${STUB_PW_TAG:-none}" ;;
+			*passwall.@global\[0\])                    echo global ;;
+		esac
+		;;
 esac
 exit 0
 UCI
@@ -58,7 +69,7 @@ YAML
 
 # A) 旧配置（AdGuardHome 重定向 + 上游 dnsmasq，passwall 默认 dns_redirect=1）
 #    -> 应切成：redirect=none、上游 223.5.5.5、passwall 直连 DNS=AdGuardHome、默认远程
-mkcfg; : > $T/sets
+mkcfg; : > $T/sets; rm -rf $T/state
 PATH=$T/bin:$PATH sh /usr/sbin/dns-stack-sync >/dev/null 2>&1
 if grep -q '^    - 223.5.5.5$' $T/AdGuardHome.yaml && ! grep -q '127.0.0.1:53' $T/AdGuardHome.yaml; then
 	ok "上游改成 223.5.5.5"
@@ -74,13 +85,13 @@ grep -q 'SET set passwall.@global\[0\].direct_dns_mode=udp' $T/sets \
 grep -q 'SET set passwall.@global\[0\].chinadns_ng_default_tag=gfw' $T/sets \
 	&& ok "passwall 默认 DNS = 远程(gfw)" || bad "default tag 没设"
 
-# B) 幂等
+# B) 幂等（桩 uci 记住了上一次 set 的值）
 : > $T/sets
 PATH=$T/bin:$PATH sh /usr/sbin/dns-stack-sync >/dev/null 2>&1
 [ -s $T/sets ] && bad "重复执行仍写配置" || ok "幂等"
 
 # C) passwall 关掉 -> 回到 AdGuardHome 重定向 53、上游 dnsmasq
-mkcfg; : > $T/sets
+: > $T/sets
 STUB_PW_ENABLED=0 PATH=$T/bin:$PATH sh /usr/sbin/dns-stack-sync >/dev/null 2>&1
 if grep -q 'SET set AdGuardHome.@AdGuardHome\[0\].redirect=redirect' $T/sets && \
    grep -q '^    - 127.0.0.1:53$' $T/AdGuardHome.yaml; then
@@ -91,7 +102,7 @@ fi
 
 # D) AdGuardHome 关掉 -> 撤销 passwall 的直连 DNS，避免指向没人听的 5553
 : > $T/sets
-STUB_ADG_ENABLED=0 STUB_PW_DD=127.0.0.1:5553 PATH=$T/bin:$PATH sh /usr/sbin/dns-stack-sync >/dev/null 2>&1
+STUB_ADG_ENABLED=0 PATH=$T/bin:$PATH sh /usr/sbin/dns-stack-sync >/dev/null 2>&1
 if grep -q 'DEL delete passwall.@global\[0\].direct_dns' $T/sets; then
 	ok "AdGuardHome 关掉时还原 passwall 直连 DNS"
 else
