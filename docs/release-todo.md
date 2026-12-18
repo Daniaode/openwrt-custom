@@ -367,3 +367,8 @@ chinadns-ng 远程 DNS（142.251.x 真实 IP）、curl google 200 / baidu 200。
 - verify-v28：24/0；verify-v29：3/0；浏览器 45/0
 - speedlimit 实测：`speedlimit set 192.168.1.50 down=10 up=5` 后 live.json down=10/up=5、
   tc class 2500Kbit/10Mbit；kick 后 live.json `online:false,"kicked":true`、ping 100% 丢包
+
+测试版已发布（prerelease）：
+<https://github.com/Daniaode/openwrt-x86/releases/tag/v31-20261218>
+release id 487936233，5 个资产 201；`ext4-combined.img.gz` sha256
+`dd98f50f…`，manifest sha256 `ec7ac5c6…`。
