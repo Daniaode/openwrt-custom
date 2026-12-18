@@ -36,6 +36,9 @@ _UCIDUMP=""
 _UCILOADED=0
 uci_load() {
 	_UCIDUMP=$(uci -q show "$COF" 2>/dev/null)
+	# hosts.awk and live.awk read the dump from a file; without this write the
+	# configured host sections (limits/priority) never reached the host table.
+	printf '%s\n' "$_UCIDUMP" > "$RUNDIR/uci.dump"
 	_UCILOADED=1
 }
 uci_invalidate() { _UCILOADED=0; }
@@ -675,6 +678,7 @@ json_hosts() { # $1=ts $2=total_down $3=total_up $4=wan $5=mwan3 $6=cidr
 		-v rdl="$RUNDIR/rate_dl" -v rup="$RUNDIR/rate_up" \
 		-v usage="$USAGE" -v conn="$RUNDIR/conn_map" \
 		-v arp=/proc/net/arp -v hsched="$RUNDIR/hsched_map" \
+		-v uci="$RUNDIR/uci.dump" \
 		-v now="$1" -v td="$2" -v tu="$3" -v wan="$4" -v mw3="$5" -v cidr="$6"
 }
 

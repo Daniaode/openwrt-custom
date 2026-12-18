@@ -1,68 +1,124 @@
 #!/bin/sh
-# AdGuardHome（redirect 模式）和 PassWall 各有一套 53 端口劫持，同时打开时
-# 谁赢都有一边失效：
+# AdGuardHome + PassWall 的 DNS 链路
 #
-#   * PassWall 的 nft 链挂在 dstnat-1（比 iptables nat 的 dstnat 早），
-#     dns_redirect=1 时它先把 LAN:53 劫到自己的 dnsmasq(11400)，AdGuardHome
-#     一个查询都收不到，过滤静默失效；
-#   * 把 PassWall 的重定向关掉（dns_redirect=0），AdGuardHome 拿到查询后
-#     直接发往它自己的上游（223.5.5.5 等），绕过 chinadns-ng：
-#     被墙域名拿到污染 IP，psw_gfw / psw_chn 集合也填不上，分流失效。
+# 目标：
+#   国内域名  -> AdGuardHome（过滤 + 国内上游）
+#   海外域名  -> PassWall 远程 DNS（chinadns-ng trust-dns，经代理）
 #
-# 这里固定成一条链，两边都不丢：
-#   LAN:53 -> iptables(ADG redirect) -> AdGuardHome:5553（过滤）
-#         -> 127.0.0.1:53 dnsmasq -> chinadns-ng:15353（passwall 开着时）
-#                                  / ISP DNS（passwall 关着时）
+# 链路：
+#   LAN:53 -> dnsmasq:53 -> chinadns-ng:15353
+#        ├─ 国内（chnlist）-> AdGuardHome:5553 -> 223.5.5.5
+#        └─ 其它           -> tcp://1.1.1.1（经代理）
 #
-# 两件事：
-#   1. AdGuardHome 的 upstream_dns 固定为 127.0.0.1:53（dnsmasq）；
-#   2. PassWall 的 dns_redirect=0（不劫持 LAN:53，改挂到 dnsmasq 上，
-#      app.sh 会写 /tmp/dnsmasq.d/dnsmasq-passwall.conf）。
+# 为什么不能各自重定向 53：PassWall 的 nft 链挂在 dstnat-1（比 iptables nat 的
+# dstnat 早），dns_redirect=1 时它先劫走 LAN:53，AdGuardHome 收不到查询；反过来
+# 关掉 PassWall 的重定向，AdGuardHome 用 223.5.5.5 解析海外域名会拿到污染 IP，
+# psw_gfw / psw_chn 集合也填不上。所以让 dnsmasq/chinadns-ng 做入口和分流，
+# AdGuardHome 只当「国内 DNS」：passwall 的直连 DNS 指到 AdGuardHome，
+# 未匹配 chnlist 的域名一律走远程 DNS（chinadns_ng_default_tag=gfw）。
 #
-# 只在 AdGuardHome 启用且 redirect 模式时生效，其它模式不动；幂等。
+# 落地（AdGuardHome 启用 且 passwall 启用）：
+#   * AdGuardHome: redirect='none'（不再劫持 LAN:53），yaml upstream_dns=223.5.5.5
+#   * passwall: dns_redirect=0（dnsmasq 挂到 chinadns-ng），
+#               direct_dns_mode=udp, direct_dns=127.0.0.1:<adg dns port>,
+#               chinadns_ng_default_tag=gfw
+#
+# AdGuardHome 启用但 passwall 没启用：回到 AdGuardHome 重定向 53、上游 dnsmasq。
+# AdGuardHome 没启用：把 passwall 上我们改过的直连 DNS 还原，避免指向没人监听的 5553。
+# 幂等，可重复执行。
 
 CONFIGURATION=AdGuardHome
 
 [ -n "$IPKG_INSTROOT" ] && exit 0
 
 enabled=$(uci -q get "$CONFIGURATION.@$CONFIGURATION[0].enabled" 2>/dev/null)
-redirect=$(uci -q get "$CONFIGURATION.@$CONFIGURATION[0].redirect" 2>/dev/null)
-[ "$enabled" = "1" ] && [ "$redirect" = "redirect" ] || exit 0
+[ "$enabled" = "1" ] || {
+	# AdGuardHome 关掉了：撤销我们给 passwall 设的直连 DNS，免得指向没人听的端口
+	if [ -n "$(uci -q get passwall.@global[0] 2>/dev/null)" ]; then
+		dd=$(uci -q get passwall.@global[0].direct_dns 2>/dev/null)
+		case "$dd" in
+			127.0.0.1:5553|127.0.0.1:*)
+				uci -q delete passwall.@global[0].direct_dns
+				uci -q delete passwall.@global[0].direct_dns_mode
+				[ "$(uci -q get passwall.@global[0].chinadns_ng_default_tag)" = "gfw" ] && \
+					uci -q set passwall.@global[0].chinadns_ng_default_tag='none'
+				uci commit passwall
+				logger -t dns-stack-sync "AdGuardHome 未启用，已还原 passwall 直连 DNS"
+				;;
+		esac
+	fi
+	exit 0
+}
 
-changed=0
-
-# 1) AdGuardHome 上游 -> 本机 dnsmasq
 cfg=$(uci -q get "$CONFIGURATION.@$CONFIGURATION[0].configpath" 2>/dev/null)
 [ -n "$cfg" ] || cfg=/etc/AdGuardHome.yaml
+
+# AdGuardHome DNS 监听端口（yaml 里 dns.port）
+adg_port=$(awk '/^  port:/ { print $2; exit }' "$cfg" 2>/dev/null)
+[ -n "$adg_port" ] || adg_port=5553
+
+pw_installed=$(uci -q get passwall.@global[0] 2>/dev/null)
+pw_enabled=$(uci -q get passwall.@global[0].enabled 2>/dev/null)
+
+if [ -n "$pw_installed" ] && [ "$pw_enabled" = "1" ]; then
+	want_redirect=none
+	want_upstream=223.5.5.5
+else
+	want_redirect=redirect
+	want_upstream=127.0.0.1:53
+fi
+
+redirect_changed=0
+
+# 1) AdGuardHome 重定向模式
+cur_redirect=$(uci -q get "$CONFIGURATION.@$CONFIGURATION[0].redirect" 2>/dev/null)
+if [ "$cur_redirect" != "$want_redirect" ]; then
+	uci set "$CONFIGURATION.@$CONFIGURATION[0].redirect=$want_redirect"
+	uci commit "$CONFIGURATION"
+	redirect_changed=1
+	logger -t dns-stack-sync "AdGuardHome redirect -> $want_redirect"
+fi
+
+# 2) AdGuardHome 上游：有 passwall 时是国内 DNS，没有时是本机 dnsmasq
 if [ -f "$cfg" ]; then
-	# 先看当前 upstream_dns 是不是只有 127.0.0.1:53，是就不动文件（免得每次启动刷 mtime）
 	cur=$(awk '
 		/^  upstream_dns:/ { inb = 1; next }
 		inb && /^    - / { print; next }
 		inb { exit }
 	' "$cfg")
-	if [ "$cur" != "    - 127.0.0.1:53" ]; then
-		if awk '
-			/^  upstream_dns:/ { print; print "    - 127.0.0.1:53"; skip = 1; next }
+	if [ "$cur" != "    - $want_upstream" ]; then
+		if awk -v up="$want_upstream" '
+			/^  upstream_dns:/ { print; print "    - " up; skip = 1; next }
 			skip && /^    - / { next }
 			skip { skip = 0 }
 			{ print }
 		' "$cfg" > "$cfg.new" && mv "$cfg.new" "$cfg"; then
 			chmod 600 "$cfg"
-			changed=1
-			logger -t dns-stack-sync "AdGuardHome upstream_dns -> 127.0.0.1:53 (dnsmasq)"
+			logger -t dns-stack-sync "AdGuardHome upstream_dns -> $want_upstream"
 		fi
 	fi
 fi
 
-# 2) PassWall 不劫持 LAN:53（dns_redirect 缺省为 1，没写也要补 0）
-if [ -n "$(uci -q get passwall.@global[0] 2>/dev/null)" ]; then
-	if [ "$(uci -q get passwall.@global[0].dns_redirect 2>/dev/null)" != "0" ]; then
-		uci set passwall.@global[0].dns_redirect='0'
+# 3) passwall：dns_redirect=0；直连 DNS 指到 AdGuardHome，默认走远程 DNS
+if [ -n "$pw_installed" ] && [ "$pw_enabled" = "1" ]; then
+	pc=0
+	[ "$(uci -q get passwall.@global[0].dns_redirect)" = "0" ] || {
+		uci set passwall.@global[0].dns_redirect='0'; pc=1; }
+	[ "$(uci -q get passwall.@global[0].direct_dns_mode)" = "udp" ] || {
+		uci set passwall.@global[0].direct_dns_mode='udp'; pc=1; }
+	[ "$(uci -q get passwall.@global[0].direct_dns)" = "127.0.0.1:$adg_port" ] || {
+		uci set passwall.@global[0].direct_dns="127.0.0.1:$adg_port"; pc=1; }
+	[ "$(uci -q get passwall.@global[0].chinadns_ng_default_tag)" = "gfw" ] || {
+		uci set passwall.@global[0].chinadns_ng_default_tag='gfw'; pc=1; }
+	if [ "$pc" = "1" ]; then
 		uci commit passwall
-		changed=1
-		logger -t dns-stack-sync "PassWall dns_redirect -> 0 (DNS 交给 dnsmasq，不再抢 LAN:53)"
+		logger -t dns-stack-sync "PassWall: dns_redirect=0, direct_dns=127.0.0.1:$adg_port, default=gfw"
 	fi
+fi
+
+# redirect 变了的话，iptables 的 53 重定向要跟着变；进程在跑就直接应用
+if [ "$redirect_changed" = "1" ] && pidof AdGuardHome >/dev/null 2>&1; then
+	/etc/init.d/AdGuardHome do_redirect 1 >/dev/null 2>&1
 fi
 
 exit 0

@@ -489,7 +489,7 @@ return view.extend({
 		}
 		function ensure(k, mac) {
 			if (!byKey[k]) {
-				byKey[k] = { mac: mac || '', ips: [], ip6s: [], name: '', host: null };
+				byKey[k] = { mac: mac || '', ips: [], ip6s: [], name: '', host: null, kicked: false };
 				order.push(k);
 			}
 			return byKey[k];
@@ -531,6 +531,7 @@ return view.extend({
 			var c = byKey[key(h.mac, h.ip)] || byKey['ip:' + h.ip];
 			if (!c) c = ensure(key(h.mac, h.ip), h.mac);
 			c.host = h;
+			c.kicked = (h.kicked === true);
 			if (h.name && (!c.name || c.name === h.ip)) c.name = h.name;
 			addV4(c, h.ip);
 			if (h.ip6) String(h.ip6).split(',').forEach(function(a) { addV6(c, a); });
@@ -564,7 +565,7 @@ return view.extend({
 			});
 			c.rateUp = ready ? up : null;
 			c.rateDown = ready ? down : null;
-			c.online = (c.host && c.host.online === true) || ready;
+			c.online = !c.kicked && ((c.host && c.host.online === true) || ready);
 			c.conn = (c.mac && conns[c.mac.toUpperCase()] != null)
 				? +conns[c.mac.toUpperCase()]
 				: (c.host ? (+c.host.conn || 0) : 0);
@@ -627,7 +628,7 @@ return view.extend({
 			var downRate = (c.rateDown != null) ? c.rateDown : (+h.rate_down || 0);
 
 			return E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td' }, [ online ? badge('在线', '#2e7d32') : badge('离线', '#9e9e9e') ]),
+				E('td', { 'class': 'td' }, [ c.kicked ? badge('已踢出', '#e65100') : (online ? badge('在线', '#2e7d32') : badge('离线', '#9e9e9e')) ]),
 				E('td', { 'class': 'td', style: 'white-space:nowrap;max-width:260px' }, [
 					E('div', { style: 'font-weight:600' }, [ name ]),
 					E('div', { style: 'color:#666;font-size:11px' }, [ ipv4 ]),

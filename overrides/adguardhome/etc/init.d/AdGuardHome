@@ -427,6 +427,9 @@ backup() {
 start_service() {
 	# Reading config
 	rm /var/run/AdGserverdis >/dev/null 2>&1
+	# Keep the DNS chain coherent with PassWall before the config is read, so a
+	# redirect-mode change made here is applied by this same start.
+	[ -x /usr/sbin/dns-stack-sync ] && /usr/sbin/dns-stack-sync
 	config_load "${CONFIGURATION}"
 	# update password
 	config_get hashpass $CONFIGURATION hashpass ""
@@ -443,9 +446,6 @@ start_service() {
 		_do_redirect 0
 		return
 	fi
-	# Keep the DNS chain coherent with PassWall: we forward to the local
-	# dnsmasq, and PassWall must not hijack LAN:53 away from us.
-	[ -x /usr/sbin/dns-stack-sync ] && /usr/sbin/dns-stack-sync
 	#what need to do before reload
 	config_get workdir $CONFIGURATION workdir "/usr/bin/AdGuardHome"
 

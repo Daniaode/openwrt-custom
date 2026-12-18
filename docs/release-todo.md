@@ -305,3 +305,53 @@ LAN:53 -> iptables(ADG redirect) -> AdGuardHome:5553 -> 127.0.0.1:53 dnsmasq
 <https://github.com/Daniaode/openwrt-x86/releases/tag/v30-20261218>
 release id 486728838，5 个资产 201；`ext4-combined.img.gz` sha256
 `10b70f94…`，manifest 561 行 sha256 `98fd56f6…`（与 v29 相同，包集合没变）。
+
+## 本版（2026-12-18）—— v31-20261218（测试版）：DNS 分流 + 插件升级 + speedlimit 修复
+
+### 1. AdGuardHome + PassWall：国内解析走 AdGuardHome，海外全部走 PassWall
+
+升级后的插件（passwall 26.12.13、AdGuardHome v1.0.2）用配置就能做到，无需改源码：
+
+- AdGuardHome：`redirect='none'`（不再劫持 53），yaml `upstream_dns: 223.5.5.5`
+- passwall：`dns_redirect=0`、`direct_dns_mode=udp`、`direct_dns=127.0.0.1:5553`、
+  `chinadns_ng_default_tag=gfw`
+
+链路：
+
+```
+LAN:53 -> dnsmasq:53 -> chinadns-ng:15353
+   ├─ 国内（chnlist）-> AdGuardHome:5553（过滤）-> 223.5.5.5
+   └─ 其它           -> tcp://1.1.1.1（经代理）
+```
+
+`dns-stack-sync` 按这条链路重写（AdGuardHome+passwall 同时启用时自动配；
+passwall 关掉时回到 AdGuardHome 重定向 53、上游 dnsmasq；AdGuardHome 关掉时
+还原 passwall 的直连 DNS）。AdGuardHome init 的 sync 调用挪到 `config_load`
+之前，这样 redirect 的改动在同一次启动里生效。
+
+VM 实测：baidu/qq 经 AdGuardHome（querylog upstream 223.5.5.5）、
+doubleclick.net（在 chnlist）被 ADG 拦成 0.0.0.0、youtube/google 走
+chinadns-ng 远程 DNS（142.251.x 真实 IP）、curl google 200 / baidu 200。
+注意：海外域名不再经过 AdGuardHome（过滤只对 chnlist 内的域名生效）。
+
+### 2. 插件升级到最新版（随 v31 一起编译）
+
+| 包 | 旧 | 新 |
+|---|---|---|
+| luci-app-passwall / i18n | 26.11.23 | 26.12.13（上游 main 整包 vendored 到 `overrides/passwall-pkg/`） |
+| adguardhome | 1.0.1 | 1.0.2 |
+| xray-core | 26.10.17 | 26.11.9（用 feed 版 Makefile + patches） |
+| sing-box | 1.14.6 | 1.14.10 |
+| mihomo | 1.19.32 | 1.19.35 |
+| hysteria | 2.13.0 | 2.14.1 |
+| chinadns-ng | 2025.08.09 | 已是最新 |
+
+### 3. speedlimit 修复
+
+- `uci_load()` 之前只把 `uci show` 存 shell 变量，没写 `$RUNDIR/uci.dump`，
+  而 hosts.awk / live.awk 读的是文件 → **配置主机限速/优先级被忽略**
+  （`speedlimit set ... down=10 up=5` 后 live.json 仍是 0/0，tc class 默认）。
+  现在 `uci_load` 会写 uci.dump。
+- 踢下线后仍显示在线：`online` 来自 `/proc/net/arp`（踢下线只 drop 包，ARP
+  条目还在）。live.awk 读 uci 的 kick 段（未过期）：`online=false` + 新增
+  `kicked:true`；JS 显示「已踢出」徽章且不计入在线数。

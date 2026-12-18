@@ -25,6 +25,32 @@ BEGIN {
 		split(l, f, " ")
 		if (f[1] != "") online[f[1]] = 1
 	}
+	# Kick list from the uci dump: a kicked host is still in the ARP table
+	# (the kick drops its IP packets, not its ARP entry), so ARP alone keeps
+	# reporting it as online. Anything whose kick has not expired counts as
+	# kicked and therefore offline.
+	while ((getline l < uci) > 0) {
+		if (l !~ /^speedlimit\./) continue
+		sub(/^speedlimit\./, "", l)
+		p = index(l, "=")
+		if (p < 2) continue
+		lhs = substr(l, 1, p - 1)
+		rhs = substr(l, p + 1)
+		gsub(/^'/, "", rhs); gsub(/'$/, "", rhs)
+		d = index(lhs, ".")
+		if (!d) { typ[lhs] = rhs; continue }
+		s = substr(lhs, 1, d - 1)
+		o = substr(lhs, d + 1)
+		v[s, o] = rhs
+	}
+	for (s in typ) {
+		if (typ[s] != "kick") continue
+		u = v[s, "until"] + 0
+		if (u > now) {
+			if (v[s, "ip"] != "") kip[v[s, "ip"]] = 1
+			if (v[s, "mac"] != "") kmac[tolower(v[s, "mac"])] = 1
+		}
+	}
 	while ((getline l < hsched) > 0) {
 		split(l, f, "\t")
 		if (f[1] != "") hs_ip[f[1]] = 1
@@ -48,6 +74,7 @@ BEGIN {
 		first = 0
 
 		k = tolower(mac)
+		kicked = ((ip in kip) || (k in kmac)) ? 1 : 0
 		printf "{\"key\":\"%s\",\"mac\":\"%s\",\"ip\":\"%s\",\"ip6\":\"%s\",\"name\":\"%s\",", \
 			esc(key), esc(mac), esc(ip), esc(ip6), esc(name)
 		printf "\"down\":\"%s\",\"up\":\"%s\",\"prio\":\"%s\",\"gd\":\"%s\",\"gu\":\"%s\",", \
@@ -55,8 +82,9 @@ BEGIN {
 		printf "\"id\":\"%s\",", esc(id[key] != "" ? id[key] : "0")
 		printf "\"rate_down\":%d,\"rate_up\":%d,", rate_dn[key] + 0, rate_up[key] + 0
 		printf "\"bytes_down\":%d,\"bytes_up\":%d,", u2[key] + 0, u3[key] + 0
-		printf "\"online\":%s,\"conn\":%d,\"sched\":%d}", \
-			((ip in online) ? "true" : "false"), nconn[ip] + 0, ((ip in hs_ip) || (k in hs_mac)) ? 1 : 0
+		printf "\"online\":%s,\"kicked\":%s,\"conn\":%d,\"sched\":%d}", \
+			((ip in online) && !kicked) ? "true" : "false", kicked ? "true" : "false", \
+			nconn[ip] + 0, ((ip in hs_ip) || (k in hs_mac)) ? 1 : 0
 	}
 	printf "]}\n"
 }

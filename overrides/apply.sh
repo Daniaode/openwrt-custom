@@ -55,6 +55,24 @@ copy() {
 	echo "installed $(basename "$dst")"
 }
 
+# Whole-directory replacement, for a package whose feed copy is just an older
+# snapshot of upstream. rsync keeps unchanged mtimes, so a re-run is a no-op.
+copy_tree() {
+	src="$1"
+	dst="$2"
+	if [ ! -d "$src" ]; then
+		echo "missing source dir: $src" >&2
+		return 1
+	fi
+	if command -v rsync >/dev/null 2>&1; then
+		rsync -a --delete "$src/" "$dst/"
+	else
+		mkdir -p "$dst"
+		cp -a "$src/." "$dst/"
+	fi
+	echo "synced $(basename "$dst")"
+}
+
 # mwan3 is not part of this image any more; multi-WAN lives in wanmgr.
 # The init.d override that used to live here was removed with it.
 
@@ -107,6 +125,25 @@ copy "$SRC/luci-mod-system/htdocs/luci-static/resources/view/system/flash.js" \
 # hardcodes tcp_server=0, so DNS over TCP bypassed AdGuardHome entirely.
 copy "$SRC/adguardhome/etc/init.d/AdGuardHome" \
      "$TOPDIR/package/luci-app-adguardhome-rufeng/root/etc/init.d/AdGuardHome"
+
+# ---- plugin versions bumped to the latest upstream (2026-12-18)
+
+# luci-app-passwall: feed snapshot is 26.11.23, upstream main is 26.12.13.
+# Vendor the whole package (same tree layout, rsync keeps it identical).
+copy_tree "$SRC/passwall-pkg/luci-app-passwall" \
+          "$TOPDIR/feeds/luci/applications/luci-app-passwall"
+
+# xray-core: package/xray-core was 26.10.17; the feed carries 26.11.9 with
+# matching patches (including the Cronet build fixes). Replace it wholesale.
+copy "$SRC/xray-core/Makefile" "$TOPDIR/package/xray-core/Makefile"
+for p in "$SRC"/xray-core/patches/*.patch; do
+	copy "$p" "$TOPDIR/package/xray-core/patches/$(basename "$p")"
+done
+
+# sing-box 1.14.6 -> 1.14.10, mihomo 1.19.32 -> 1.19.35, hysteria 2.13.0 -> 2.14.1
+copy "$SRC/sing-box/Makefile" "$TOPDIR/feeds/packages/net/sing-box/Makefile"
+copy "$SRC/mihomo/Makefile" "$TOPDIR/feeds/helloworld/mihomo/Makefile"
+copy "$SRC/hysteria/Makefile" "$TOPDIR/feeds/helloworld/hysteria/Makefile"
 
 # luci-app-passwall: run dns-stack-sync before the app reads its config. With
 # AdGuardHome in redirect mode both services claim LAN:53; whichever wins

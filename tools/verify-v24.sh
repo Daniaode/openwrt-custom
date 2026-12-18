@@ -275,8 +275,9 @@ phase_load() {
 
 	# AdGuardHome version alignment: package and binary must agree, or the
 	# next `opkg upgrade` silently downgrades to 0.107.x.
-	chk "adguardhome 包为 1.0.1" "opkg list-installed adguardhome 2>/dev/null | grep -q '1\.0\.1'"
-	chk "ADG 二进制为 1.0.1" "[ \"\$(/usr/bin/AdGuardHome --version 2>/dev/null | grep -o 'v1\.0\.1' | head -1)\" = \"v1.0.1\" ]"
+	pkgv=$(opkg list-installed adguardhome 2>/dev/null | awk '{print $3}' | cut -d- -f1)
+	binv=$(/usr/bin/AdGuardHome --version 2>/dev/null | grep -o 'v[0-9][0-9.]*' | head -1 | sed 's/^v//')
+	chk "adguardhome 包与二进制版本一致（${binv:-?}）" "[ -n \"$pkgv\" ] && [ \"$pkgv\" = \"$binv\" ]"
 	if [ -f /etc/AdGuardHome.yaml ]; then
 		chk "yaml schema 35" "grep -q 'schema_version: 35' /etc/AdGuardHome.yaml"
 	else
