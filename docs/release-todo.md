@@ -450,3 +450,16 @@ VM 实测：AdGuardHome 命令行变成 `--web-addr 0.0.0.0:3000`，重启后 lo
   rmem/wmem 32M、nf_conntrack_max=262144、established 超时 3600
 - 基线（测试机 LAN netns → 大陆镜像，单连接 / 4 并发）：
   tencent 58 MB/s / 98 MB/s，aliyun 28 MB/s，CPU 4.5%（非瓶颈；瓶颈在链路/对端）
+
+#### v32 验收结果（lede-openwrt，v31 -> v32 升级，最终镜像）
+
+- 镜像 `openwrt-x86-64-generic-ext4-combined.img.gz` sha256
+  `70a5a77b122b2a93fd841e7c07915b7ef1ae8e138d9b938ea5f48e913bb7760a`
+  （198,137,543 字节，md5 `e1e3a3417acddfcb85ff0e331693a13c`）
+- verify-v32：48 / 0（dns-stack-sync 桩 7 + 运行时 DNS 11 + 释放内存 12 + speedlimit 6 + sysctl 6 + 版本 7）
+- verify-v28：24 / 0；verify-v29：3 / 0；浏览器 50 / 0（含内存释放页 5 项、限速页 3 项）
+- 修掉两个构建坑：
+  - `luci-app-memrelease/Makefile` 缺 `# call BuildPackage` 标记 → scan.mk 扫不到包（不进镜像）
+  - 99-forwarding.conf 里 `default_qdisc=fq` 在无 sch_fq.ko 时报错并让 busybox sysctl 中止后续项 → 删掉该行
+- 转发调优后测速（no-shape，同一方法）：single 62.3 MB/s（前 58）、4 并发 100.6 MB/s（前 98）、
+  router 45 MB/s（前 62，CDN 波动）；CPU 4.5% —— 瓶颈在链路/对端不在转发

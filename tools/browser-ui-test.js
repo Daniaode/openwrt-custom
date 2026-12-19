@@ -556,6 +556,72 @@ async function main() {
 		const ouErrs = (await collectErrors());
 		ouErrs.length ? bad('在线更新页报错 ' + fmt(ouErrs[0])) : ok('在线更新页无 JS 异常');
 
+		// --- 9. 系统 → 内存释放 -------------------------------------------
+		page.events.length = 0;
+		await page.send('Page.navigate', { url: BASE + '/cgi-bin/luci/admin/system/memrelease' });
+		const mrShown = await waitFor(page,
+			'/内存释放|Memory Release/.test((document.body&&document.body.innerText||""))', 25000);
+		mrShown ? ok('内存释放页可打开') : bad('内存释放页没渲染');
+		if (mrShown) {
+			const mrTxt = await evalIn(page,
+				'(document.body&&document.body.innerText||"").replace(/\\s+/g," ")');
+			/总内存|Total memory/.test(mrTxt) ? ok('内存释放页显示内存数据')
+				: bad('内存数据没显示: ' + fmt(mrTxt.slice(0, 160)));
+			const hasSel = await evalIn(page,
+				'!!document.querySelector("select[name=interval], select#interval") || Array.from(document.querySelectorAll("select")).length > 0');
+			hasSel ? ok('有释放间隔选择') : bad('没有释放间隔选择');
+			const clicked = await evalIn(page, `(() => {
+				const b = Array.from(document.querySelectorAll('button')).find(x => /立即释放|Release memory now/.test(x.textContent));
+				if (!b) return JSON.stringify({ found: false });
+				b.click();
+				return JSON.stringify({ found: true });
+			})()`);
+			let cj = {};
+			try { cj = JSON.parse(clicked); } catch (e) {}
+			if (cj.found) {
+				const rel = await waitFor(page,
+					'/已释放缓存|Caches released/.test((document.body&&document.body.innerText||""))', 15000);
+				rel ? ok('「立即释放内存」点击后出现结果提示') : bad('点击立即释放没有结果提示');
+			} else {
+				bad('找不到「立即释放内存」按钮');
+			}
+		}
+		const mrErrs = await collectErrors();
+		mrErrs.length ? bad('内存释放页报错 ' + fmt(mrErrs[0])) : ok('内存释放页无 JS 异常');
+
+		// --- 10. 网络 → 带宽限速（删除按钮 + 自适应宽度） -------------------
+		page.events.length = 0;
+		await page.send('Page.navigate', { url: BASE + '/cgi-bin/luci/admin/network/speedlimit' });
+		const slShown = await waitFor(page,
+			'/带宽限速|在线主机/.test((document.body&&document.body.innerText||""))', 25000);
+		slShown ? ok('带宽限速页可打开') : bad('带宽限速页没渲染');
+		if (slShown) {
+			// 等表格渲染出来（live.json 拉回来才有行）
+			await waitFor(page, 'document.querySelectorAll("table.table").length > 0', 20000);
+			const slInfo = await evalIn(page, `(() => {
+				const btns = Array.from(document.querySelectorAll('button'));
+				const del = btns.filter(b => /^\\s*删除\\s*$/.test(b.textContent.trim()));
+				const tbl = document.querySelector('table.table');
+				const r = tbl ? tbl.getBoundingClientRect() : null;
+				return JSON.stringify({
+					delCount: del.length,
+					tableW: r ? Math.round(r.width) : 0,
+					winW: window.innerWidth,
+					overRight: r ? (r.right > window.innerWidth + 2) : false,
+					docScroll: document.documentElement.scrollWidth
+				});
+			})()`);
+			let si = {};
+			try { si = JSON.parse(slInfo); } catch (e) {}
+			si.delCount > 0 ? ok('操作栏有「删除」按钮（' + si.delCount + ' 行）')
+				: bad('操作栏没有「删除」按钮');
+			(si.winW > 0 && si.tableW > 0 && si.tableW <= si.winW + 2 && !si.overRight)
+				? ok('表格宽度自适应窗口（表 ' + si.tableW + 'px / 窗 ' + si.winW + 'px）')
+				: bad('表格超出窗口：表 ' + si.tableW + ' / 窗 ' + si.winW + ' / 横滚 ' + si.docScroll);
+		}
+		const slErrs = await collectErrors();
+		slErrs.length ? bad('带宽限速页报错 ' + fmt(slErrs[0])) : ok('带宽限速页无 JS 异常');
+
 	} finally {
 		cleanup();
 	}

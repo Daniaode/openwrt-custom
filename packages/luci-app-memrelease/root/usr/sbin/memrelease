@@ -20,7 +20,7 @@ status() {
 		/^SwapTotal:/    { st = $2 }
 		/^SwapFree:/     { sf = $2 }
 		END {
-			printf "total=%d free=%d avail=%d buffers=%d cached=%d swaptotal=%d swapfree=%d\n", \
+			printf "total=%d\nfree=%d\navail=%d\nbuffers=%d\ncached=%d\nswaptotal=%d\nswapfree=%d\n", \
 				t + 0, f + 0, a + 0, b + 0, c + 0, st + 0, sf + 0
 		}
 	' /proc/meminfo
@@ -63,7 +63,7 @@ cron_apply() {
 case "$1" in
 	status) status ;;
 	now)    now ;;
-	config) cfg_get; echo "enabled=$enabled interval=$interval" ;;
+	config) cfg_get; printf "enabled=%s\ninterval=%s\n" "$enabled" "$interval" ;;
 	set)
 		en="$2"; iv="$3"
 		[ "$en" = "1" ] || en=0
@@ -74,9 +74,9 @@ case "$1" in
 		uci -q set $CFG.main.interval="$iv"
 		uci -q commit $CFG
 		cron_apply
-		echo "enabled=$en interval=$iv"
+		printf "enabled=%s\ninterval=%s\n" "$en" "$iv"
 		;;
-	cron)   cron_apply; cfg_get; echo "enabled=$enabled interval=$interval" ;;
+	cron)   cron_apply; cfg_get; printf "enabled=%s\ninterval=%s\n" "$enabled" "$interval" ;;
 	*)
 		echo "usage: $0 {status|now|config|set <0|1> <hours>|cron}" >&2
 		exit 1
