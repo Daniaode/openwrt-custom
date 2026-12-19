@@ -382,6 +382,22 @@ rebuild_hosts() {
 		rebuild_hosts_cmds
 	fi
 	cp -f "$SNAP" "$RUNDIR/hosts.txt"
+	up_police_update
+}
+
+# 上行「代理路径」兜底限速：走 passwall 代理（tproxy）的上传由路由器代理进程重新
+# 发出（mark=0x50005731），LAN 口打的每主机 mark 丢失 → HTB 落到默认类 → 不限速。
+# 对配置了上行限速的主机按源 IP 加 nft meter（超速丢包），直连+代理都覆盖。
+# 详见 nftup.awk。
+up_police_update() {
+	local f="$RUNDIR/ul.nft"
+	[ -f "$LIB/nftup.awk" ] || return 0
+	nft list chain inet "$T" ul_police >/dev/null 2>&1 || \
+		nft add chain inet "$T" ul_police '{ type filter hook prerouting priority -155; }' 2>/dev/null
+	awk -f "$LIB/nftup.awk" -v hosts="$SNAP" -v hsched="$RUNDIR/hsched_map" \
+		-v tbl="$T" -v chain=ul_police > "$f" 2>/dev/null || return 0
+	[ -s "$f" ] && nft -f "$f" 2>/dev/null
+	rm -f "$f"
 }
 
 # Fallback: the original per-command loop. Only runs when the batch fails, so
@@ -484,6 +500,7 @@ rebuild_hosts_cmds() {
 		echo "$key|$id" >> "$IDS"
 		id=$((id + 1))
 	done < "$SNAP"
+	up_police_update
 }
 
 # ---------------------------------------------------------------- 采样
@@ -543,6 +560,9 @@ nft_init() {
 			nft add rule inet "$T" "$c" ip saddr @ban_ip drop
 		fi
 	done
+	# 上行兜底限速链（代理路径的每主机上传，见 up_police_update）
+	nft list chain inet "$T" ul_police >/dev/null 2>&1 || \
+		nft add chain inet "$T" ul_police '{ type filter hook prerouting priority -155; }'
 }
 
 flush_flows() {

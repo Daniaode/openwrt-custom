@@ -466,3 +466,27 @@ VM 实测：AdGuardHome 命令行变成 `--web-addr 0.0.0.0:3000`，重启后 lo
 
 **v32 正式版已发布**：<https://github.com/Daniaode/openwrt-x86/releases/tag/v32-20261219>
 （release id `488925912`，prerelease=false，5 个资产 uploaded；manifest sha256 `22ba99b4…` 往返一致）
+
+## 2026-12-20 —— v33：修复「上行限速对代理流量不生效」
+
+真机复现（Win10 192.168.1.118 + Edge 跑 wangsuceshi.bmcx.com，上下行均限 5Mbit）：
+- 下载 3.46 Mbps ✅（限速生效）
+- 上传 24.81 Mbps ❌（不生效）
+
+原因：wangsuceshi 的 `upload_urls` 是 Ookla 公共测速点（hgc.jp / clouvider 等国外 IP）。
+上行限速靠 **LAN 口 ingress skbedit mark → WAN 口 egress HTB 按 fw(mark) 分类**；
+走 passwall 代理（tproxy）的上传由路由器本地代理进程重新发往节点（mark=0x50005731），
+每主机的 mark 丢失 → HTB 默认类 9998 → 不限速。下载不受影响：下行按 LAN 口 egress 的
+目的 IP 分类，代理回来的包照样进对的主机类。
+
+修复：speedlimit 对配置了上传限速（up/gu>0）的主机，在 prerouting 前段
+（priority mangle - 5，先于 passwall 的 mangle - 1）加 nft meter 按源 IP 令牌桶
+police（超速丢包，TCP 自行回落）：
+- `nftup.awk` 生成 `flush chain` + `add rule inet speedlimit ul_police ip saddr <ip>
+  meter sl_u_<id> { ip saddr limit rate over <ceil_up/8> kbytes/second burst <1/4> kbytes } drop`
+- 直连流量同时还有原 HTB 整形，两道在同一个限速附近；代理流量靠这道兜住
+- `nft_init`/`rebuild_hosts`/`rebuild_hosts_cmds` 建链/更新；定时限速 gu 的 up 同样计入
+
+真机验证（同机同站）：
+- 上传 4.36 Mbps ✅、下载 4.10 Mbps ✅
+- netns 直连上传仍 4.78 Mbps ✅（HTB 未受影响）
