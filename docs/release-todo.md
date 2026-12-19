@@ -490,3 +490,11 @@ police（超速丢包，TCP 自行回落）：
 真机验证（同机同站）：
 - 上传 4.36 Mbps ✅、下载 4.10 Mbps ✅
 - netns 直连上传仍 4.78 Mbps ✅（HTB 未受影响）
+
+### v33 验收（v32 -> v33 升级，最终镜像 198,131,994 字节）
+
+- verify-v33：8 / 0（nft 兜底链/集合/规则 5 项 + 直连分类器 2 项 + 下行类 1 项）
+- verify-v32 回归：48 / 0
+- 真机复测（Win10 192.168.1.118 + Edge 跑 wangsuceshi，5Mbit 上下限）：
+  上传 4.41 Mbps ✅ / 下载 4.16 Mbps ✅
+- luci-app-speedlimit 1.0.0-r2

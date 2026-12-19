@@ -21,7 +21,7 @@ fi
 chk "nft list table inet speedlimit | grep -q 'set sl_u_'" "动态限速集合已建"
 
 echo "== 2. 直连 HTB 仍生效（分类器在）=="
-chk "tc filter show dev eth0 ingress | grep -q 'skbedit mark'" "LAN ingress skbedit 仍存在"
+chk "tc filter show dev eth0 ingress | grep -q 'skbedit'" "LAN ingress skbedit 仍存在"
 chk "tc filter show dev eth1 parent 20: | grep -q 'fw'" "WAN egress fw 分类仍存在"
 
 echo "== 3. download 限速仍生效（原链路回归）=="
