@@ -498,3 +498,6 @@ police（超速丢包，TCP 自行回落）：
 - 真机复测（Win10 192.168.1.118 + Edge 跑 wangsuceshi，5Mbit 上下限）：
   上传 4.41 Mbps ✅ / 下载 4.16 Mbps ✅
 - luci-app-speedlimit 1.0.0-r2
+
+v33 正式版已发布：<https://github.com/Daniaode/openwrt-x86/releases/tag/v33-20261220>
+（release id `489366040`，prerelease=false，5 资产 uploaded；ext4-combined sha256 `b6577a6c…`，manifest `5de040fa…` 往返一致）
