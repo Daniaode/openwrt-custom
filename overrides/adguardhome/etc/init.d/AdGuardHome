@@ -478,7 +478,9 @@ start_service() {
 	ADDITIONAL_ARGS="$ADDITIONAL_ARGS -c $configpath"
 	ADDITIONAL_ARGS="$ADDITIONAL_ARGS -w $workdir"
 	config_get httpport $CONFIGURATION httpport 3000
-	ADDITIONAL_ARGS="$ADDITIONAL_ARGS -p $httpport"
+	# AdGuardHome 1.0.x: -p is a no-op that logs a daemon.err warning on every
+	# start; --web-addr is the real switch (and keeps the LuCI port option working).
+	ADDITIONAL_ARGS="$ADDITIONAL_ARGS --web-addr 0.0.0.0:$httpport"
 
 	# hack to save config file when upgrade system
 	config_get upprotect $CONFIGURATION upprotect ""
@@ -557,7 +559,7 @@ stop_service()
 	config_load "${CONFIGURATION}"
 	_do_redirect 0
 	do_crontab
-	if [ "$1" != "nobackup" ]; then
+	if [ "$1" != "nobackup" ] && [ "$NOBACKUP" != "1" ]; then
 		config_get backupfile $CONFIGURATION backupfile "0"
 		if [ -n "$backupfile" ]; then
 			backup

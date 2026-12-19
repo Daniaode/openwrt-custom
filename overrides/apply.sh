@@ -126,6 +126,13 @@ copy "$SRC/luci-mod-system/htdocs/luci-static/resources/view/system/flash.js" \
 copy "$SRC/adguardhome/etc/init.d/AdGuardHome" \
      "$TOPDIR/package/luci-app-adguardhome-rufeng/root/etc/init.d/AdGuardHome"
 
+# luci-app-adguardhome (ruFeng) update_core.sh: `stop nobackup` makes rc.common
+# pass the argument to procd as an instance name -> "instance nobackup not
+# found" error every time "Update core" is clicked. Use the NOBACKUP env var
+# the init's stop_service now also honours.
+copy "$SRC/adguardhome/usr/share/AdGuardHome/update_core.sh" \
+     "$TOPDIR/package/luci-app-adguardhome-rufeng/root/usr/share/AdGuardHome/update_core.sh"
+
 # ---- plugin versions bumped to the latest upstream (2026-12-18)
 
 # luci-app-passwall: feed snapshot is 26.11.23, upstream main is 26.12.13.

@@ -372,3 +372,28 @@ chinadns-ng 远程 DNS（142.251.x 真实 IP）、curl google 200 / baidu 200。
 <https://github.com/Daniaode/openwrt-x86/releases/tag/v31-20261218>
 release id 487936233，5 个资产 201；`ext4-combined.img.gz` sha256
 `dd98f50f…`，manifest sha256 `ec7ac5c6…`。
+
+## 2026-12-19 现场问题：AdGuardHome 报错
+
+用户从 Win10 虚拟机（192.168.1.118）测试时看到 AdGuardHome 报错，日志定位到三处：
+
+1. `/tmp/AdGuardHome.log` 5 条 `[error] webapi: http error ... POST /control/login status=403
+   ip=192.168.1.118 err="invalid username or password"`（13:09 ×3、13:40-13:41 ×2）
+   → 登录密码不对。AdGuardHome 后台凭据是 **admin / password**（用 bcrypt 对
+   `/etc/AdGuardHome.yaml` 的 `$2y$10$I5mN…` 校验过）。
+2. logread 每次启动都有 `daemon.err AdGuardHome: WARNING: ADGUARD HOME OPTION -p IS
+   A NO-OP AND TO BE REMOVED` → 初始化脚本还给 v1.0.2 传 `-p 3000`（已废弃，无效）。
+   改成 `--web-addr 0.0.0.0:$httpport`（`--help` 里的正式参数，顺带让 LuCI 的
+   「浏览器管理端口」选项重新有意义）。
+3. logread 点「更新核心」后出现 `daemon.err procd: instance nobackup not found`
+   → `update_core.sh` 调 `/etc/init.d/AdGuardHome stop nobackup`，rc.common 的
+   procd 版 `stop()` 把参数当实例名传给 `procd_kill`。改成
+   `NOBACKUP=1 /etc/init.d/AdGuardHome stop`，`stop_service` 同时认
+   `$1 != nobackup` 和 `$NOBACKUP != 1` 来跳过备份。
+
+两处都在 override 里：`overrides/adguardhome/etc/init.d/AdGuardHome`、
+`overrides/adguardhome/usr/share/AdGuardHome/update_core.sh`（apply.sh 新增拷贝）。
+
+VM 实测：AdGuardHome 命令行变成 `--web-addr 0.0.0.0:3000`，重启后 logread 无 `-p`
+告警；`NOBACKUP=1 stop` + `start` 无 `instance nobackup not found`；`/control/status`
+和 `http_port:3000` 正常。
