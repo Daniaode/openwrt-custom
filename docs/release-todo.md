@@ -463,3 +463,6 @@ VM 实测：AdGuardHome 命令行变成 `--web-addr 0.0.0.0:3000`，重启后 lo
   - 99-forwarding.conf 里 `default_qdisc=fq` 在无 sch_fq.ko 时报错并让 busybox sysctl 中止后续项 → 删掉该行
 - 转发调优后测速（no-shape，同一方法）：single 62.3 MB/s（前 58）、4 并发 100.6 MB/s（前 98）、
   router 45 MB/s（前 62，CDN 波动）；CPU 4.5% —— 瓶颈在链路/对端不在转发
+
+**v32 正式版已发布**：<https://github.com/Daniaode/openwrt-x86/releases/tag/v32-20261219>
+（release id `488925912`，prerelease=false，5 个资产 uploaded；manifest sha256 `22ba99b4…` 往返一致）
