@@ -32,11 +32,16 @@ uci -q set AdGuardHome.AdGuardHome.configpath="$CFG"
 uci -q set AdGuardHome.AdGuardHome.workdir='/etc/AdGuardHome'
 uci -q set AdGuardHome.AdGuardHome.binpath='/usr/bin/AdGuardHome'
 uci -q set AdGuardHome.AdGuardHome.redirect='redirect'
+# The LuCI page validates backupwdpath with fs.stat(value,"type")=="reg" and
+# refuses the save with "error!backup dir is a file". The app's default
+# (/usr/bin/AdGuardHome) was a directory in its original layout; here that
+# path is the binary itself, so point it at a real directory.
+uci -q set AdGuardHome.AdGuardHome.backupwdpath='/etc/AdGuardHome/backup'
 # Upstream hardcodes tcp_server=0, which leaves DNS over TCP unfiltered.
 uci -q set AdGuardHome.AdGuardHome.tcp_server='1'
 uci -q commit AdGuardHome
 
-mkdir -p /etc/AdGuardHome
+mkdir -p /etc/AdGuardHome /etc/AdGuardHome/backup
 
 # Bind dual-stack. With only an IPv4 bind_hosts entry, IPv6 clients were
 # redirected to a port nothing was listening on, so DNS over IPv6 timed out.

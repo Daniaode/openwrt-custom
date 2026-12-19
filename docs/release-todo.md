@@ -397,3 +397,19 @@ release id 487936233，5 个资产 201；`ext4-combined.img.gz` sha256
 VM 实测：AdGuardHome 命令行变成 `--web-addr 0.0.0.0:3000`，重启后 logread 无 `-p`
 告警；`NOBACKUP=1 stop` + `start` 无 `instance nobackup not found`；`/control/status`
 和 `http_port:3000` 正常。
+
+### 2026-12-19 追加：AdGuardHome 设置页保存报 `error!backup dir is a file`
+
+- 现象：在 LuCI → AdGuardHome 里把重定向改成「重定向 53 端口到 AdGuardHome」并保存，
+  提示 `error!backup dir is a file`。
+- 原因：`luci-app-adguardhome` 的 CBI `backupwdpath` 字段校验是
+  `nixio.fs.stat(value,"type")=="reg"`。uci 里没设 `backupwdpath` 时表单取默认值
+  `/usr/bin/AdGuardHome` —— 在 ruFeng 原始布局里那是目录，但我们固件里
+  `/usr/bin/AdGuardHome` 就是二进制文件本身（`stat type = reg`）→ 校验失败。
+- 修复：`93-adguardhome-unify` 里设置
+  `backupwdpath='/etc/AdGuardHome/backup'` 并 `mkdir -p`。VM 实测
+  `nixio.fs.stat` 类型：backup=dir、/usr/bin/AdGuardHome=reg → 校验通过。
+- 注意：v31 链路下（AdGuardHome + PassWall 同启）`dns-stack-sync` 会把 `redirect`
+  拉回 `none`（日志 13:45/13:50 的 `AdGuardHome redirect -> none` 就是保存后重启
+  触发）——这是「国内走 AdGuardHome、海外走 PassWall」的设计前提。想回到 v30 的
+  「AdGuardHome 重定向 53」需要改 dns-stack-sync 的设计。
