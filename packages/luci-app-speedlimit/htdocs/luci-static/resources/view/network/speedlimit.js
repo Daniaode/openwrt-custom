@@ -35,6 +35,12 @@ var callUnkick = rpc.declare({
 	params: [ 'ip', 'mac' ]
 });
 
+var callDelHost = rpc.declare({
+	object: 'luci.speedlimit',
+	method: 'del_host',
+	params: [ 'ip', 'mac' ]
+});
+
 var callBlack = rpc.declare({
 	object: 'luci.speedlimit',
 	method: 'black',
@@ -289,7 +295,7 @@ return view.extend({
 				E('td', { 'class': 'td' }, [ hourRange(r.start_hour, r.end_hour) ]),
 				E('td', { 'class': 'td' }, [ (r.line_down || 0) + ' / ' + (r.line_up || 0) + ' Mbps' ]),
 				E('td', { 'class': 'td' }, [ r.enabled === '1' ? badge('启用', '#2e7d32') : badge('停用', '#9e9e9e') ]),
-				E('td', { 'class': 'td', style: 'white-space:nowrap' }, [
+				E('td', { 'class': 'td', style: 'white-space:normal' }, [
 					E('button', { 'class': 'btn cbi-button', click: function() { return self.askLineRule(r); } }, [ '编辑' ]),
 					' ',
 					E('button', {
@@ -593,18 +599,18 @@ return view.extend({
 			if (c.online) onlineCount++;
 		});
 
-		var nowrap = { 'class': 'th', style: 'white-space:nowrap' };
+		var th = { 'class': 'th', style: 'white-space:normal;word-break:keep-all' };
 		var head = E('tr', { 'class': 'tr table-titles' }, [
-			E('th', nowrap, [ '状态' ]),
-			E('th', nowrap, [ '主机 / IP / MAC' ]),
-			E('th', nowrap, [ '上下行' ]),
-			E('th', nowrap, [ '总速率 / 连接数' ]),
-			E('th', nowrap, [ '累计上下行' ]),
-			E('th', nowrap, [ '下行限速' ]),
-			E('th', nowrap, [ '上行限速' ]),
-			E('th', nowrap, [ '定时限速' ]),
-			E('th', nowrap, [ '优先级' ]),
-			E('th', nowrap, [ '操作' ])
+			E('th', th, [ '状态' ]),
+			E('th', th, [ '主机 / IP / MAC' ]),
+			E('th', th, [ '上下行' ]),
+			E('th', th, [ '总速率 / 连接数' ]),
+			E('th', th, [ '累计上下行' ]),
+			E('th', th, [ '下行限速' ]),
+			E('th', th, [ '上行限速' ]),
+			E('th', th, [ '定时限速' ]),
+			E('th', th, [ '优先级' ]),
+			E('th', th, [ '操作' ])
 		]);
 
 		var rows = clients.map(function(c) {
@@ -629,7 +635,7 @@ return view.extend({
 
 			return E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'td' }, [ c.kicked ? badge('已踢出', '#e65100') : (online ? badge('在线', '#2e7d32') : badge('离线', '#9e9e9e')) ]),
-				E('td', { 'class': 'td', style: 'white-space:nowrap;max-width:260px' }, [
+				E('td', { 'class': 'td', style: 'max-width:260px;word-break:break-all' }, [
 					E('div', { style: 'font-weight:600' }, [ name ]),
 					E('div', { style: 'color:#666;font-size:11px' }, [ ipv4 ]),
 					E('div', { style: 'color:#666;font-size:11px;overflow-wrap:anywhere' }, [ ipv6 ]),
@@ -641,25 +647,25 @@ return view.extend({
 						click: function() { return self.askRename(h); }
 					}, [ '改名' ]) : ''
 				]),
-				E('td', { 'class': 'td', style: 'white-space:nowrap' }, [
+				E('td', { 'class': 'td', style: 'white-space:normal' }, [
 					E('div', {}, [ '↑ ' + fmtBps(upRate) ]),
 					E('div', {}, [ '↓ ' + fmtBps(downRate) ])
 				]),
-				E('td', { 'class': 'td', style: 'white-space:nowrap' }, [
+				E('td', { 'class': 'td', style: 'white-space:normal' }, [
 					E('div', {}, [ fmtBps(upRate + downRate) ]),
 					E('div', { style: 'color:#666' }, [ (c.conn || 0) + ' 条' ])
 				]),
-				E('td', { 'class': 'td', style: 'white-space:nowrap' }, [
+				E('td', { 'class': 'td', style: 'white-space:normal' }, [
 					E('div', {}, [ '↓ ' + fmtBytes(h.bytes_down) ]),
 					E('div', {}, [ '↑ ' + fmtBytes(h.bytes_up) ])
 				]),
-				E('td', { 'class': 'td', style: 'white-space:nowrap' }, [
-					E('span', { style: 'display:inline-flex;gap:4px;align-items:center' }, [ dlVal, dlUnit ])
+				E('td', { 'class': 'td', style: 'white-space:normal' }, [
+					E('span', { style: 'display:inline-flex;flex-wrap:wrap;gap:4px;align-items:center' }, [ dlVal, dlUnit ])
 				]),
-				E('td', { 'class': 'td', style: 'white-space:nowrap' }, [
-					E('span', { style: 'display:inline-flex;gap:4px;align-items:center' }, [ ulVal, ulUnit ])
+				E('td', { 'class': 'td', style: 'white-space:normal' }, [
+					E('span', { style: 'display:inline-flex;flex-wrap:wrap;gap:4px;align-items:center' }, [ ulVal, ulUnit ])
 				]),
-				E('td', { 'class': 'td', style: 'white-space:nowrap' }, [
+				E('td', { 'class': 'td', style: 'white-space:normal' }, [
 					E('button', {
 						'class': 'btn cbi-button' + (h.sched ? ' cbi-button-apply' : ''),
 						title: '设置该主机的定时限速',
@@ -667,33 +673,39 @@ return view.extend({
 					}, [ h.sched ? '定时中' : '定时限速' ])
 				]),
 				E('td', { 'class': 'td' }, [ prio ]),
-				E('td', { 'class': 'td', style: 'white-space:nowrap' }, [
-					E('button', {
-						'class': 'btn cbi-button cbi-button-apply',
-						disabled: h.ip ? null : '',
-						click: function() {
-							return callSetLimit(h.ip, h.mac, name,
-								dlVal.value, dlUnit.value, ulVal.value, ulUnit.value, prio.value)
-								.then(function() {
-									ui.addNotification(null, E('p', {}, [ '已保存 ' + h.ip + ' 的限速' ]), 'info');
-									return self.refresh();
-								}).catch(function(e) {
-									ui.addNotification(null, E('p', {}, [ '保存失败: ' + e ]), 'danger');
-								});
-						}
-					}, [ '保存' ]),
-					' ',
-					E('button', {
-						'class': 'btn cbi-button cbi-button-reset',
-						disabled: h.ip ? null : '',
-						click: function() { return self.askKick(h); }
-					}, [ '踢下线' ]),
-					' ',
-					E('button', {
-						'class': 'btn cbi-button cbi-button-negative',
-						disabled: h.ip ? null : '',
-						click: function() { return self.confirmBlack(h); }
-					}, [ '拉黑' ])
+				E('td', { 'class': 'td', style: 'white-space:normal' }, [
+					E('div', { style: 'display:flex;flex-wrap:wrap;gap:4px' }, [
+						E('button', {
+							'class': 'btn cbi-button cbi-button-apply',
+							disabled: h.ip ? null : '',
+							click: function() {
+								return callSetLimit(h.ip, h.mac, name,
+									dlVal.value, dlUnit.value, ulVal.value, ulUnit.value, prio.value)
+									.then(function() {
+										ui.addNotification(null, E('p', {}, [ '已保存 ' + h.ip + ' 的限速' ]), 'info');
+										return self.refresh();
+									}).catch(function(e) {
+										ui.addNotification(null, E('p', {}, [ '保存失败: ' + e ]), 'danger');
+									});
+							}
+						}, [ '保存' ]),
+						E('button', {
+							'class': 'btn cbi-button cbi-button-reset',
+							disabled: h.ip ? null : '',
+							click: function() { return self.askKick(h); }
+						}, [ '踢下线' ]),
+						E('button', {
+							'class': 'btn cbi-button cbi-button-negative',
+							disabled: h.ip ? null : '',
+							click: function() { return self.confirmBlack(h); }
+						}, [ '拉黑' ]),
+						E('button', {
+							'class': 'btn cbi-button',
+							disabled: (h.ip || h.mac) ? null : '',
+							title: '删除该终端记录并释放 IP',
+							click: function() { return self.confirmDelete(h); }
+						}, [ '删除' ])
+					])
 				])
 			]);
 		});
@@ -706,10 +718,9 @@ return view.extend({
 				(live.up_perip === false ? '　（上行按 IP 限速未启用）' : '') +
 				(live.mwan3 ? '　注意：检测到 mwan3，其 mark 策略可能覆盖上行分类标记，建议关闭多线多拨后再用单机上行限速' : '')
 			]),
-			E('div', { style: 'overflow-x:auto' }, [
-				E('table', { 'class': 'table', style: 'min-width:1150px;font-size:12px' },
-					[ E('thead', {}, [ head ]), E('tbody', {}, rows) ])
-			])
+			E('div', {},
+				[ E('table', { 'class': 'table', style: 'width:100%;font-size:12px' },
+					[ E('thead', {}, [ head ]), E('tbody', {}, rows) ]) ])
 		]);
 	},
 
@@ -735,7 +746,7 @@ return view.extend({
 							E('td', { 'class': 'td' }, [ hourRange(r.start_hour, r.end_hour) ]),
 							E('td', { 'class': 'td' }, [ (r.down || 0) + ' / ' + (r.up || 0) + ' Mbps' ]),
 							E('td', { 'class': 'td' }, [ r.enabled === '1' ? badge('启用', '#2e7d32') : badge('停用', '#9e9e9e') ]),
-							E('td', { 'class': 'td', style: 'white-space:nowrap' }, [
+							E('td', { 'class': 'td', style: 'white-space:normal' }, [
 								E('button', {
 									'class': 'btn cbi-button',
 									click: function() {
@@ -868,6 +879,23 @@ return view.extend({
 						return callBlack(h.ip, h.mac).then(function() { return self.refresh(); });
 					}
 				}, [ '拉黑' ])
+			])
+		]);
+	},
+
+	confirmDelete: function(h) {
+		var self = this;
+		ui.showModal('删除终端 ' + (h.ip || h.mac || ''), [
+			E('p', {}, [ '删除该终端的限速配置、主机记录与 DHCP 租约，释放 IP ' + (h.ip || '') + '。' ]),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'class': 'btn', click: ui.hideModal }, [ '取消' ]), ' ',
+				E('button', {
+					'class': 'btn cbi-button cbi-button-negative',
+					click: function() {
+						ui.hideModal();
+						return callDelHost(h.ip, h.mac).then(function() { return self.refresh(); });
+					}
+				}, [ '删除' ])
 			])
 		]);
 	},

@@ -1,0 +1,15 @@
+{
+	"luci-app-memrelease": {
+		"description": "Grant access to the memory release page",
+		"read": {
+			"ubus": {
+				"luci.memrelease": [ "status", "config" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"luci.memrelease": [ "release", "set_config" ]
+			}
+		}
+	}
+}

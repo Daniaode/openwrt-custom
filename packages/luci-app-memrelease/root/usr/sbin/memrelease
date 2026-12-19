@@ -1,0 +1,84 @@
+#!/bin/sh
+# 释放内存（drop pagecache / dentries / inodes）+ 维护定时释放的 crontab 项。
+#
+#   memrelease status              打印 MemTotal/MemFree/MemAvailable/Buffers/Cached
+#   memrelease now                 sync 后 echo 3 > /proc/sys/vm/drop_caches
+#   memrelease config              enabled=<0|1> interval=<小时>
+#   memrelease set <0|1> <小时>    写 uci 并重写 cron
+#   memrelease cron                按 uci 重写 cron（开机 / uci-defaults 调）
+CFG=memrelease
+CRON=/etc/crontabs/root
+MARK='# mem-release'
+
+status() {
+	awk '
+		/^MemTotal:/     { t = $2 }
+		/^MemFree:/      { f = $2 }
+		/^MemAvailable:/ { a = $2 }
+		/^Buffers:/      { b = $2 }
+		/^Cached:/       { c = $2 }
+		/^SwapTotal:/    { st = $2 }
+		/^SwapFree:/     { sf = $2 }
+		END {
+			printf "total=%d free=%d avail=%d buffers=%d cached=%d swaptotal=%d swapfree=%d\n", \
+				t + 0, f + 0, a + 0, b + 0, c + 0, st + 0, sf + 0
+		}
+	' /proc/meminfo
+}
+
+now() {
+	sync
+	echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+	logger -t mem-release "dropped caches"
+	status
+}
+
+cfg_get() {
+	enabled=$(uci -q get $CFG.main.enabled)
+	interval=$(uci -q get $CFG.main.interval)
+	[ "$enabled" = "1" ] || enabled=0
+	case "$interval" in ''|*[!0-9]*) interval=4 ;; esac
+	[ "$interval" -ge 1 ] 2>/dev/null || interval=4
+	[ "$interval" -le 24 ] 2>/dev/null || interval=24
+}
+
+cron_apply() {
+	cfg_get
+	mkdir -p /etc/crontabs
+	[ -f "$CRON" ] || : > "$CRON"
+	grep -vF "$MARK" "$CRON" > "$CRON.tmp" 2>/dev/null
+	mv -f "$CRON.tmp" "$CRON"
+	if [ "$enabled" = "1" ]; then
+		if [ "$interval" -ge 24 ]; then
+			printf '0 3 * * * /usr/sbin/memrelease now >/dev/null 2>&1 %s\n' "$MARK" >> "$CRON"
+		else
+			printf '0 */%s * * * /usr/sbin/memrelease now >/dev/null 2>&1 %s\n' "$interval" "$MARK" >> "$CRON"
+		fi
+	fi
+	chmod 600 "$CRON"
+	[ -x /etc/init.d/cron ] && /etc/init.d/cron restart >/dev/null 2>&1
+	logger -t mem-release "cron: enabled=$enabled interval=${interval}h"
+}
+
+case "$1" in
+	status) status ;;
+	now)    now ;;
+	config) cfg_get; echo "enabled=$enabled interval=$interval" ;;
+	set)
+		en="$2"; iv="$3"
+		[ "$en" = "1" ] || en=0
+		case "$iv" in ''|*[!0-9]*) iv=4 ;; esac
+		[ "$iv" -ge 1 ] && [ "$iv" -le 24 ] || iv=4
+		uci -q get $CFG.main >/dev/null 2>&1 || uci -q set $CFG.main='main'
+		uci -q set $CFG.main.enabled="$en"
+		uci -q set $CFG.main.interval="$iv"
+		uci -q commit $CFG
+		cron_apply
+		echo "enabled=$en interval=$iv"
+		;;
+	cron)   cron_apply; cfg_get; echo "enabled=$enabled interval=$interval" ;;
+	*)
+		echo "usage: $0 {status|now|config|set <0|1> <hours>|cron}" >&2
+		exit 1
+		;;
+esac

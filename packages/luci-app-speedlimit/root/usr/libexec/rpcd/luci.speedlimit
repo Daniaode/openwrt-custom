@@ -272,6 +272,15 @@ call_schedule_save() {
 	printf '{"ok":1,"id":"%s"}\n' "$id"
 }
 
+call_del_host() {
+	local ip mac
+	json_get_var ip ip
+	json_get_var mac mac
+	[ -n "$ip" ] || { echo '{"ok":0,"error":"no ip"}'; return; }
+	$CORE del "$ip" "$mac" >/dev/null 2>&1
+	echo '{"ok":1}'
+}
+
 call_schedule_delete() {
 	local id
 	json_get_var id id
@@ -290,6 +299,7 @@ case "$1" in
 	"set_limit": { "ip": "str", "mac": "str", "name": "str", "down": "str", "unit_dn": "str", "up": "str", "unit_up": "str", "prio": "str" },
 	"set_name": { "ip": "str", "name": "str" },
 	"kick": { "ip": "str", "mac": "str", "minutes": "str" },
+	"del_host": { "ip": "str", "mac": "str" },
 	"unkick": { "ip": "str", "mac": "str" },
 	"black": { "ip": "str", "mac": "str" },
 	"unblack": { "ip": "str", "mac": "str" },
@@ -313,6 +323,7 @@ EOF
 			set_limit) call_set_limit ;;
 			set_name)  call_set_name ;;
 			kick)      call_kick ;;
+			del_host)  call_del_host ;;
 			unkick)    call_unkick ;;
 			black)     call_black ;;
 			unblack)   call_unblack ;;

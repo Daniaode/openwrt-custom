@@ -1,0 +1,3 @@
+config memrelease 'main'
+	option enabled '1'
+	option interval '4'

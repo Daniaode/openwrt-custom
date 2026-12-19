@@ -1,0 +1,11 @@
+#!/bin/sh
+# 首次启动/升级后：按 uci 重建定时释放内存的 crontab 项
+[ -n "$IPKG_INSTROOT" ] && exit 0
+uci -q get memrelease.main >/dev/null 2>&1 || {
+	uci -q set memrelease.main='main'
+	uci -q set memrelease.main.enabled='1'
+	uci -q set memrelease.main.interval='4'
+	uci -q commit memrelease
+}
+[ -x /usr/sbin/memrelease ] && /usr/sbin/memrelease cron >/dev/null 2>&1
+exit 0

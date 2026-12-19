@@ -1,0 +1,56 @@
+msgid "Memory Release"
+msgstr "内存释放"
+
+msgid "Drop page cache, dentries and inodes to reclaim memory. Safe: it only clears caches, running services are not touched."
+msgstr "释放 page cache、dentry、inode 以回收内存。安全：只清缓存，不影响正在运行的服务。"
+
+msgid "Memory"
+msgstr "内存"
+
+msgid "Total memory"
+msgstr "总内存"
+
+msgid "Available"
+msgstr "可用"
+
+msgid "Free"
+msgstr "空闲"
+
+msgid "Buffers"
+msgstr "缓冲"
+
+msgid "Cached"
+msgstr "缓存"
+
+msgid "Swap used"
+msgstr "Swap 已用"
+
+msgid "Release memory now"
+msgstr "立即释放内存"
+
+msgid "Caches released. Available memory: "
+msgstr "已释放缓存。当前可用内存："
+
+msgid "Release failed: "
+msgstr "释放失败："
+
+msgid "Scheduled release"
+msgstr "定时释放"
+
+msgid "Enable"
+msgstr "启用"
+
+msgid "Interval"
+msgstr "间隔"
+
+msgid "hours"
+msgstr "小时"
+
+msgid "Scheduled release enabled, every "
+msgstr "定时释放已启用，每 "
+
+msgid "Scheduled release disabled"
+msgstr "定时释放已停用"
+
+msgid "Save"
+msgstr "保存"

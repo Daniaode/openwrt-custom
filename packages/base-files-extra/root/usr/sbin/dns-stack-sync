@@ -18,12 +18,17 @@
 # 未匹配 chnlist 的域名一律走远程 DNS（chinadns_ng_default_tag=gfw）。
 #
 # 落地（AdGuardHome 启用 且 passwall 启用）：
-#   * AdGuardHome: redirect='none'（不再劫持 LAN:53），yaml upstream_dns=223.5.5.5
+#   * AdGuardHome: redirect='none'（不再劫持 LAN:53）；
+#     上游只做「去回环」兜底：去掉指回本机的条目，清空才补 223.5.5.5，
+#     用户自己加的多条 DNS 原样保留（并行解析/负载模式由 ADG 自己管）
 #   * passwall: dns_redirect=0（dnsmasq 挂到 chinadns-ng），
 #               direct_dns_mode=udp, direct_dns=127.0.0.1:<adg dns port>,
 #               chinadns_ng_default_tag=gfw
 #
-# AdGuardHome 启用但 passwall 没启用：回到 AdGuardHome 重定向 53、上游 dnsmasq。
+# AdGuardHome 启用但 passwall 没启用（只用 AdGuardHome）：
+#   * AdGuardHome: redirect='redirect'（劫持 53 到 ADG，过滤全部域名）
+#   * 上游由用户自己配（ADG 页面里加 DNS、并行解析模式），这里不碰
+#
 # AdGuardHome 没启用：把 passwall 上我们改过的直连 DNS 还原，避免指向没人监听的 5553。
 # 幂等，可重复执行。
 
@@ -61,11 +66,11 @@ pw_installed=$(uci -q get passwall.@global[0] 2>/dev/null)
 pw_enabled=$(uci -q get passwall.@global[0].enabled 2>/dev/null)
 
 if [ -n "$pw_installed" ] && [ "$pw_enabled" = "1" ]; then
+	pw_on=1
 	want_redirect=none
-	want_upstream=223.5.5.5
 else
+	pw_on=0
 	want_redirect=redirect
-	want_upstream=127.0.0.1:53
 fi
 
 redirect_changed=0
@@ -79,23 +84,33 @@ if [ "$cur_redirect" != "$want_redirect" ]; then
 	logger -t dns-stack-sync "AdGuardHome redirect -> $want_redirect"
 fi
 
-# 2) AdGuardHome 上游：有 passwall 时是国内 DNS，没有时是本机 dnsmasq
-if [ -f "$cfg" ]; then
-	cur=$(awk '
-		/^  upstream_dns:/ { inb = 1; next }
-		inb && /^    - / { print; next }
-		inb { exit }
-	' "$cfg")
-	if [ "$cur" != "    - $want_upstream" ]; then
-		if awk -v up="$want_upstream" '
-			/^  upstream_dns:/ { print; print "    - " up; skip = 1; next }
-			skip && /^    - / { next }
-			skip { skip = 0 }
-			{ print }
-		' "$cfg" > "$cfg.new" && mv "$cfg.new" "$cfg"; then
-			chmod 600 "$cfg"
-			logger -t dns-stack-sync "AdGuardHome upstream_dns -> $want_upstream"
-		fi
+# 2) AdGuardHome 上游
+#
+#   同开（passwall 启用）时 AdGuardHome 只当「国内 DNS」：上游不能指回本机
+#   dnsmasq(127.0.0.1:53)，否则 chinadns-ng -> ADG -> dnsmasq 打转。只把这类
+#   回环条目去掉，用户自己加的多条上游（并行解析）原样保留；过滤后为空才
+#   兜底 223.5.5.5。
+#   单开（passwall 关闭）时 AdGuardHome 直接劫持 53 过滤全部域名：上游完全由
+#   用户在 ADG 页面配（加 DNS、改并行/负载模式），这里一个字都不改。
+if [ -f "$cfg" ] && [ "$pw_on" = "1" ]; then
+	awk '
+		function flush() { if (n == 0) print "    - 223.5.5.5"; n = 0 }
+		/^  upstream_dns:/ { inb = 1; print; next }
+		inb && /^    - / {
+			v = $0; sub(/^    - /, "", v)
+			if (v ~ /127\.0\.0\.1/ || v ~ /localhost/ || v ~ /::1/) next
+			print; n++; next
+		}
+		inb { flush(); inb = 0 }
+		{ print }
+		END { if (inb) flush() }
+	' "$cfg" > "$cfg.new"
+	if ! cmp -s "$cfg.new" "$cfg"; then
+		mv -f "$cfg.new" "$cfg"
+		chmod 600 "$cfg"
+		logger -t dns-stack-sync "AdGuardHome upstream_dns: dropped loop entries (kept user DNS)"
+	else
+		rm -f "$cfg.new"
 	fi
 fi
 

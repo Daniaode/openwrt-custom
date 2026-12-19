@@ -1,0 +1,14 @@
+{
+	"admin/system/memrelease": {
+		"title": "Memory Release",
+		"order": 72,
+		"action": {
+			"type": "view",
+			"path": "system/memrelease"
+		},
+		"depends": {
+			"acl": [ "luci-app-memrelease" ],
+			"fs": { "/usr/sbin/memrelease": "executable" }
+		}
+	}
+}

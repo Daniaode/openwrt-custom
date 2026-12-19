@@ -413,3 +413,40 @@ VM 实测：AdGuardHome 命令行变成 `--web-addr 0.0.0.0:3000`，重启后 lo
   拉回 `none`（日志 13:45/13:50 的 `AdGuardHome redirect -> none` 就是保存后重启
   触发）——这是「国内走 AdGuardHome、海外走 PassWall」的设计前提。想回到 v30 的
   「AdGuardHome 重定向 53」需要改 dns-stack-sync 的设计。
+
+## 本版（2026-12-19）—— v32-20261219：DNS 双模式 + 释放内存 + speedlimit 删除/自适应 + 转发调优
+
+### 1. DNS 双模式（dns-stack-sync）
+
+- **同开（AdGuardHome + PassWall）**：redirect=none；国内 → AdGuardHome（过滤）→ 上游，
+  海外 → passwall 远程 DNS（`chinadns_ng_default_tag=gfw`）。
+  yaml `upstream_dns` 不再被改写成单个 223.5.5.5：只去掉回环条目
+  （127.0.0.1 / localhost / ::1），保留用户自己加的多条上游（并行解析/负载模式由 ADG 管），
+  清空才兜底 223.5.5.5。
+- **单用 AdGuardHome（passwall 关）**：redirect=redirect（劫持 53，过滤全部域名），
+  yaml `upstream_dns` **一个字不动**（用户在 ADG 里加的 DNS 原样用）。
+- AdGuardHome 关：还原 passwall 的 direct_dns。
+
+### 2. 释放内存（新包 luci-app-memrelease）
+
+- `/usr/sbin/memrelease {status|now|config|set|cron}`：`sync; echo 3 > drop_caches`；
+  维护 `/etc/crontabs/root` 里带 `# mem-release` 的定时项（按 uci 间隔 1/2/4/6/8/12/24 小时）
+- uci `/etc/config/memrelease`：`enabled=1 interval=4`；`91-memrelease` uci-defaults 装机时写 cron
+- rpcd ucode `luci.memrelease`：status / config / release / set_config
+- LuCI 菜单「系统 → 内存释放」：内存数据、立即释放、间隔设置
+
+### 3. speedlimit 删除终端 + 页面自适应
+
+- 后端：`speedlimit del <ip> [mac]`（清 host 配置段、KNOWN 保留项、usage、DHCP 租约并重启 dnsmasq）；
+  rpcd 新方法 `del_host`
+- 前端：操作栏加「删除」按钮（确认弹窗）；去掉 `min-width:1150px` + `overflow-x:auto`，
+  表头/单元格允许换行、按钮 `flex-wrap`，窗口再窄也不用横向拖动
+
+### 4. 转发调优
+
+- `packages/base-files-extra/root/etc/sysctl.d/99-forwarding.conf`：
+  default_qdisc=fq、tcp_fastopen=3、somaxconn/netdev_max_backlog、
+  tcp_mtu_probing=1、tcp_slow_start_after_idle=0、notsent_lowat、
+  rmem/wmem 32M、nf_conntrack_max=262144、established 超时 3600
+- 基线（测试机 LAN netns → 大陆镜像，单连接 / 4 并发）：
+  tencent 58 MB/s / 98 MB/s，aliyun 28 MB/s，CPU 4.5%（非瓶颈；瓶颈在链路/对端）

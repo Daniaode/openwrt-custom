@@ -598,6 +598,52 @@ do_unblack() {
 	log "unblack $ip"
 }
 
+# 删除一个终端用户：去掉它的 host 配置、KNOWN 保留项、累计用量，并释放它的
+# DHCP 租约（否则 leases 还会把这一行撑出来）。在线/ARP 还在的主机删了还会
+# 因 ARP 回来，这是预期。
+do_del() {
+	local ip="$1" mac="$2" sec f had
+	[ -n "$ip" ] || return 0
+	# 1) host 配置段（按 ip 或 mac 匹配）
+	for s in $(uci -q show "$COF" 2>/dev/null | sed -n "s/^$COF\.\([^.=]*\)=host$/\1/p"); do
+		if [ "$(uci -q get "$COF.$s.ip")" = "$ip" ] || \
+		   { [ -n "$mac" ] && [ "$(uci -q get "$COF.$s.mac")" = "$mac" ]; }; then
+			uci -q delete "$COF.$s"
+		fi
+	done
+	uci commit "$COF" 2>/dev/null
+
+	# 2) KNOWN 保留表（hosts.awk 用它记住离线主机）
+	if [ -f "$KNOWN" ]; then
+		awk -F'|' -v ip="$ip" -v mac="$mac" '
+			$3 == ip { next }
+			mac != "" && tolower($2) == tolower(mac) { next }
+			{ print }
+		' "$KNOWN" > "$KNOWN.tmp" 2>/dev/null && mv -f "$KNOWN.tmp" "$KNOWN"
+	fi
+
+	# 3) 累计用量（$USAGE 里 key 是 mac 或 ip:<ip>）
+	if [ -f "$USAGE" ]; then
+		awk -F'|' -v ip="$ip" -v mac="$mac" '
+			index($0, "ip:" ip "|") == 1 { next }
+			mac != "" && tolower($1) == tolower(mac) { next }
+			{ print }
+		' "$USAGE" > "$USAGE.tmp" 2>/dev/null && mv -f "$USAGE.tmp" "$USAGE"
+	fi
+
+	# 4) DHCP 租约：删掉 lease 文件里这一行再重启 dnsmasq，让它丢掉内存里的租约
+	if [ -f /tmp/dhcp.leases ] && grep -q " $ip " /tmp/dhcp.leases 2>/dev/null; then
+		awk -v ip="$ip" '$3 != ip' /tmp/dhcp.leases > /tmp/dhcp.leases.sl 2>/dev/null && \
+			cp -f /tmp/dhcp.leases.sl /tmp/dhcp.leases
+		rm -f /tmp/dhcp.leases.sl
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1
+	fi
+
+	rm -f "$SIGF"
+	log "del $ip $mac"
+	do_sync
+}
+
 restore_bans() {
 	local sec ip mac until now rem
 	nft_init
@@ -751,6 +797,7 @@ case "$1" in
 	apply)   do_apply ;;
 	sync)    do_sync ;;
 	kick)    do_kick "$2" "$3" "$4" ;;
+	del)     do_del "$2" "$3" ;;
 	unkick)  do_unkick "$2" "$3" ;;
 	black)   do_black "$2" "$3" ;;
 	unblack) do_unblack "$2" "$3" ;;

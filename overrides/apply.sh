@@ -147,6 +147,9 @@ for p in "$SRC"/xray-core/patches/*.patch; do
 	copy "$p" "$TOPDIR/package/xray-core/patches/$(basename "$p")"
 done
 
+# microsocks 1.0.4 -> 1.0.5 (hash from the helloworld feed copy of the same upstream tag)
+copy "$SRC/microsocks/Makefile" "$TOPDIR/feeds/packages/net/microsocks/Makefile"
+
 # sing-box 1.14.6 -> 1.14.10, mihomo 1.19.32 -> 1.19.35, hysteria 2.13.0 -> 2.14.1
 copy "$SRC/sing-box/Makefile" "$TOPDIR/feeds/packages/net/sing-box/Makefile"
 copy "$SRC/mihomo/Makefile" "$TOPDIR/feeds/helloworld/mihomo/Makefile"

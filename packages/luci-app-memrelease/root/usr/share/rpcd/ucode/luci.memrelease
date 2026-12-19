@@ -1,0 +1,88 @@
+#!/usr/bin/ucode
+
+'use strict';
+
+/* rpcd 后端：ubus 对象 luci.memrelease
+ *   status      -> { total, free, avail, buffers, cached, swaptotal, swapfree } (KB)
+ *   config      -> { enabled, interval }
+ *   release     -> 立即 drop caches，返回释放后的内存数据
+ *   set_config  -> { enabled, interval } 写 uci + 重写 crontab
+ */
+import { popen, access } from 'fs';
+
+const HELPER = '/usr/sbin/memrelease';
+
+function parse_kv(txt) {
+	let res = {};
+	for (let line in split(txt, '\n')) {
+		let i = index(line, '=');
+		if (i > 0) {
+			let k = substr(line, 0, i);
+			let v = substr(line, i + 1);
+			res[k] = +v;
+		}
+	}
+	return res;
+}
+
+function run(argv) {
+	let cmd = HELPER;
+	for (let a in argv) cmd += ' ' + a;
+	let fd = popen(cmd + ' 2>/dev/null');
+	let out = fd.read('all') || '';
+	let code = fd.close();
+	return { out: out, code: code };
+}
+
+function as_int(v, def) {
+	if (v == null) return def;
+	let n = +v;
+	if (n != n) return def;          /* NaN */
+	return n;
+}
+
+const methods = {
+	status: {
+		args: {},
+		call: function(request) {
+			let r = run(['status']);
+			return parse_kv(r.out);
+		}
+	},
+	config: {
+		args: {},
+		call: function(request) {
+			let r = run(['config']);
+			let c = parse_kv(r.out);
+			c.enabled = (c.enabled == 1) ? 1 : 0;
+			c.interval = as_int(c.interval, 4);
+			return c;
+		}
+	},
+	release: {
+		args: {},
+		call: function(request) {
+			let r = run(['now']);
+			let c = parse_kv(r.out);
+			c.ok = (r.code == 0) ? 1 : 0;
+			return c;
+		}
+	},
+	set_config: {
+		args: { enabled: 'int', interval: 'int' },
+		call: function(request) {
+			let p = request.args || {};
+			let en = (p.enabled == 1) ? '1' : '0';
+			let iv = as_int(p.interval, 4);
+			if (iv < 1) iv = 1;
+			if (iv > 24) iv = 24;
+			run(['set', en, '' + iv]);
+			let c = parse_kv(run(['config']).out);
+			c.enabled = (c.enabled == 1) ? 1 : 0;
+			c.interval = as_int(c.interval, 4);
+			return c;
+		}
+	}
+};
+
+return { 'luci.memrelease': methods };
