@@ -568,3 +568,12 @@ v33 正式版已发布：<https://github.com/Daniaode/openwrt-x86/releases/tag/v
 - tools/verify-v34.sh 新增：双模式断言（路由/旁路）+ v33 回归
 - 已含：verify 动态端口(6df7f21)、speedlimit 删除隐藏+提示 3s(c2ac706)、speedlimit 旁路上行(5e618d0)
 - 标签 v34-20261221（min-tag-seq 34）
+
+### v34 验收结果（2026-12-21）
+- verify-v32 49/0；verify-v33 8/0（有 5Mbit 主机时）；verify-v34 路由 9/0、旁路 15/0
+- 真机 Win10 路由模式：DNS baidu/youtube ✓，google 200 ✓（flushdns 后），限速 5Mbit → 下载 4.59 / 上传 4.33
+- 真机 Win10 旁路网关：DNS ✓，google 200 ✓，下载 4.59 / 上传 4.78
+- v34 正式版已发布：https://github.com/Daniaode/openwrt-x86/releases/tag/v34-20261221
+  （release id 490298153，prerelease=false，5 资产 uploaded；ext4-combined sha256 061b284e…）
+- 注意：sysupgrade 会清 /root（bypass 测试备份没留），恢复路由配置是手写 uci（lan 192.168.1.1 / 删 gateway,dns / 加回 wan+wan6 dhcp/dhcpv6）
+- README 已更新（双模式说明 / 功能组件 / 验收脚本）
