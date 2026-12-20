@@ -562,3 +562,9 @@ v33 正式版已发布：<https://github.com/Daniaode/openwrt-x86/releases/tag/v
 - 发现：verify-v32 的「AdGuardHome 过滤生效」用 doubleclick（依赖旧 chnlist）——14:59 规则更新后
   chnlist 不再含 doubleclick（改走 default-tag gfw→trust，不过滤）→ 两种模式下该断言都会假 FAIL，
   v34 verify 改成直接查 ADG 5553（0.0.0.0）+ 选一个仍在 chnlist 的广告域。
+
+## 2026-12-21 v34 内容（待构建）
+- verify-v32: AdGuardHome 过滤断言改稳（直查 ADG :5553 + 动态挑 chnlist∩过滤列表域名）
+- tools/verify-v34.sh 新增：双模式断言（路由/旁路）+ v33 回归
+- 已含：verify 动态端口(6df7f21)、speedlimit 删除隐藏+提示 3s(c2ac706)、speedlimit 旁路上行(5e618d0)
+- 标签 v34-20261221（min-tag-seq 34）

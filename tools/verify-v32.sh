@@ -159,7 +159,16 @@ if [ "$(uci -q get passwall.@global[0].enabled)" = "1" ]; then
 		&& ok "主 dnsmasq 指向 chinadns-ng（端口 $cnp）" || bad "dnsmasq 没挂 chinadns-ng（bind-port $cnp）"
 	chk "nslookup -type=A baidu.com 127.0.0.1 | grep -q '^Address'" "国内域名可解析"
 	chk "nslookup -type=A www.youtube.com 127.0.0.1 | grep -q '^Address'" "海外域名可解析"
-	chk "nslookup -type=A doubleclick.net 127.0.0.1 | grep -q '0\.0\.0\.0'" "AdGuardHome 过滤生效"
+	# ADG 过滤：直查 ADG（不依赖 chnlist）+ 动态挑一个「chnlist ∩ ADG 过滤列表」的域名走完整链路
+	# （之前写死 doubleclick.net，规则更新后 chnlist 不再含它 → 改走 default-tag gfw→trust → 假 FAIL）
+	chk "nslookup -port=$adg_port -type=A doubleclick.net 127.0.0.1 | grep -q '0\.0\.0\.0'" "AdGuardHome 过滤生效（直查 ADG :$adg_port）"
+	flt=$(awk 'FILENAME ~ /chnlist$/ { a[$1]=1; next } /^\|\|/ { d=$0; sub(/^\|\|/,"",d); sub(/\^.*/, "", d); if (d in a) { print d; exit } }' \
+		/usr/share/passwall/rules/chnlist /etc/AdGuardHome/data/filters/*.txt 2>/dev/null)
+	if [ -n "$flt" ]; then
+		chk "nslookup -type=A $flt 127.0.0.1 | grep -q '0\.0\.0\.0'" "AdGuardHome 过滤生效（链路 $flt）"
+	else
+		ok "无 chnlist∩过滤列表样例域，跳过链路过滤断言"
+	fi
 fi
 
 echo "== 3. 释放内存 =="
