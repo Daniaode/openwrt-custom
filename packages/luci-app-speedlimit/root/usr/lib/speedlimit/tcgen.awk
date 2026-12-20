@@ -97,13 +97,26 @@ BEGIN {
 			}
 		}
 
-		# upstream: WAN egress, classified by the mark set on LAN ingress
+		# upstream (router mode): WAN egress, classified by the mark set on LAN ingress
 		for (i = 1; i <= nu; i++) {
 			d = udevs[i]
 			print "class add dev " d " parent " UP_H ":1 classid " UP_H ":" id \
 				" htb rate " rate_up "kbit ceil " ceil_up "kbit prio " pn " burst 32k cburst 32k" > batch
 			print "qdisc add dev " d " parent " UP_H ":" id " fq_codel" > batch
 			print "filter add dev " d " parent " UP_H ": protocol ip prio 1 handle " id " fw flowid " UP_H ":" id > batch
+		}
+
+		# upstream (bypass / single-arm gateway mode): traffic leaves through the
+		# same LAN port it came in from, so the per-host upload class lives on
+		# the LAN port's DL_H tree (classid id+1000) and is matched by source IP.
+		if (bypass == "1") {
+			for (i = 1; i <= n; i++) {
+				d = devs[i]
+				print "class add dev " d " parent " DL_H ":1 classid " DL_H ":" (id + 1000) \
+					" htb rate " rate_up "kbit ceil " ceil_up "kbit prio " pn " burst 32k cburst 32k" > batch
+				print "qdisc add dev " d " parent " DL_H ":" (id + 1000) " fq_codel" > batch
+				print "filter add dev " d " parent " DL_H ": protocol ip prio 2 u32 match ip src " ip "/32 flowid " DL_H ":" (id + 1000) > batch
+			}
 		}
 
 		print key "|" id > ids

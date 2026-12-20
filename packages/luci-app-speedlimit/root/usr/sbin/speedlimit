@@ -198,23 +198,26 @@ tree_build() {
 	tu=$(line_kbit up)
 
 	# 下行：每个 LAN 成员端口 egress 一棵 HTB（桥内转发只经过端口）
+	# 旁路（单臂）模式：上行也从 LAN 口 egress（同一端口进出），根类带宽按上下行合计
 	set -- $_LP; n=$#; [ "$n" -gt 0 ] || n=1
 	share=$(( td / n ))
+	[ "$_BYPASS" = 1 ] && share=$(( (td + tu) / n ))
 	for p in $_LP; do
 		mk_root "$p" "$DL_H" "$share"
 	done
 
-	# 上行：WAN egress 一棵 HTB，按客户端 mark 分类（LAN 口 ingress 打标）
-	if [ -n "$_WAN" ]; then
-		mk_root "$_WAN" "$UP_H" "$tu"
-		for p in $_LP; do
-			$TC qdisc add dev "$p" handle ffff: ingress 2>/dev/null
-		done
+	# 上行：路由模式 = WAN egress 一棵 HTB，按客户端 mark 分类（LAN 口 ingress 打标）；
+	#       旁路模式 = 不建 WAN 树，上行类挂在 LAN 口的树上（按源 IP 分类，见 tcgen.awk）
+	if [ -n "$_UPD" ]; then
+		mk_root "$_UPD" "$UP_H" "$tu"
 	fi
+	for p in $_LP; do
+		$TC qdisc add dev "$p" handle ffff: ingress 2>/dev/null
+	done
 }
 
 dl_devs() { printf '%s\n' "$_LP"; }
-up_devs() { printf '%s\n' "$_WAN"; }
+up_devs() { printf '%s\n' "$_UPD"; }
 
 # ---------------------------------------------------------------- 主机表
 KNOWN=$DIR/known          # key|mac|ip|name|last_seen
@@ -377,8 +380,8 @@ rebuild_hosts() {
 	awk -f "$LIB/tcgen.awk" \
 		-v hosts="$SNAP" -v batch="$RUNDIR/tc.batch" -v ids="$IDS" \
 		-v hsched="$RUNDIR/hsched_map" \
-		-v td="$td" -v tu="$tu" -v dl="$_LP" -v updev="$_WAN" \
-		-v DL_H="$DL_H" -v UP_H="$UP_H"
+		-v td="$td" -v tu="$tu" -v dl="$_LP" -v updev="$_UPD" \
+		-v DL_H="$DL_H" -v UP_H="$UP_H" -v bypass="$_BYPASS"
 
 	if ! $TC -batch "$RUNDIR/tc.batch" >/dev/null 2>&1; then
 		rebuild_hosts_cmds
@@ -489,6 +492,18 @@ rebuild_hosts_cmds() {
 			fi
 		done
 
+		# 旁路（单臂）：上行也在 LAN 口 egress，按源 IP 分类（classid id+1000）
+		if [ "$_BYPASS" = 1 ]; then
+			for dev in $(dl_devs); do
+				$TC class add dev "$dev" parent "$DL_H:1" classid "$DL_H:$((id + 1000))" \
+					htb rate "${rate_up}kbit" ceil "${ceil_up}kbit" prio "$prio_n" \
+					burst 32k cburst 32k 2>/dev/null
+				$TC qdisc add dev "$dev" parent "$DL_H:$((id + 1000))" fq_codel 2>/dev/null
+				$TC filter add dev "$dev" parent "$DL_H:" protocol ip prio 2 \
+					u32 match ip src "$ip/32" flowid "$DL_H:$((id + 1000))" 2>/dev/null
+			done
+		fi
+
 		# 上行：WAN egress，按 mark 分类
 		for dev in $(up_devs); do
 			$TC class add dev "$dev" parent "$UP_H:1" classid "$UP_H:$id" \
@@ -513,7 +528,12 @@ sync_stats() {
 	: > "$RUNDIR/now_dl"; : > "$RUNDIR/now_up"
 
 	for p in $_LP; do sample_dev "$p" >> "$RUNDIR/now_dl"; done
-	for p in $_WAN; do sample_dev "$p" >> "$RUNDIR/now_up"; done
+	if [ "$_BYPASS" = 1 ]; then
+		# 旁路模式的「上行类」就在 LAN 口同一棵树上（classid id+1000）
+		for p in $_LP; do sample_dev "$p"; done | awk '$1 >= 1000 { print $1 - 1000, $2 }' > "$RUNDIR/now_up"
+	else
+		for p in $_UPD; do sample_dev "$p" >> "$RUNDIR/now_up"; done
+	fi
 
 	now=$_NOW
 	lastts=0
@@ -830,6 +850,13 @@ _prepare() {
 	_WAN=""
 	lan_ports >/dev/null
 	wan_dev >/dev/null
+	# 旁路网关（单臂）：默认路由走 LAN（网关=主路由），且没有走 WAN 的默认路由。
+	# 这时上行也从 LAN 口 egress（同一端口进出），上行限速改在 LAN 口按源 IP 分类。
+	_BYPASS=0
+	if ip -4 route show default 2>/dev/null | grep -qE " dev ${_LANIF}( |$)"; then
+		ip -4 route show default 2>/dev/null | grep -qE " dev ${_WAN}( |$)" || _BYPASS=1
+	fi
+	if [ "$_BYPASS" = 1 ]; then _UPD=""; else _UPD="$_WAN"; fi
 	_CIDR=$(lan_cidr)
 }
 
@@ -837,7 +864,7 @@ _prepare() {
 # the per-host schedule map and the host table itself. Comparing files with
 # cmp is one process instead of four command substitutions.
 write_sig() {
-	printf 'ports:%s\nsched:%s\n' "$_LP" "$_ACT" > "$RUNDIR/sig.new"
+	printf 'ports:%s\nsched:%s\nbypass:%s\n' "$_LP" "$_ACT" "$_BYPASS" > "$RUNDIR/sig.new"
 	cat "$RUNDIR/hsched_map" >> "$RUNDIR/sig.new" 2>/dev/null
 	cat "$SNAP" >> "$RUNDIR/sig.new"
 }

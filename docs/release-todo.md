@@ -535,3 +535,30 @@ v33 正式版已发布：<https://github.com/Daniaode/openwrt-x86/releases/tag/v
   nft 生成 ACL 规则（按源 IP 的 PSW_MANGLE/PSW_NAT 规则，acl-test 注释），nft trace 命中 ACL 规则
   → 流量按 chn_list=direct 走直连（baidu 200）。→ 功能正常；测完已还原（acl_t1 删除、acl_enable=0）。
   注意：ACL 规则里若自己选节点（不用 use_global_config）需要该节点/独立 DNS 能起来，否则等同没配。
+
+## 2026-12-21 v34 计划：双模式（路由 / 旁路网关）兼容
+
+### 旁路网关（单臂）测试拓扑（已搭好并验证过）
+- netns `mr` 当主路由：veth(mrlan 192.168.1.1/24) 进 br-lan + eth1 上 macvlan mvw(172.16.99.250/24) 出网（iptables MASQUERADE）；box 改 br-lan 192.168.1.2 + 网关 192.168.1.1、删 network.wan/wan6、eth1 无 IP（但保持 up 供 macvlan）；Win10 网关/DNS 指 192.168.1.2。
+- 注意：network reload 后要把 mrveth 重新 `ip link set mrveth master br-lan`（netifd 重建 br-lan 会踢掉桥员）；
+  `network reload` 后需 `/etc/init.d/passwall restart` 才会为新拓扑重建 nft/策略路由；Windows 另有 172.16.99.55 网卡，
+  测 bypass 时要先 disable 该网卡（否则到 172.16.99.x 的目标会走直连不走旁路网关）。
+
+### 已发现并修复：speedlimit 上行在旁路模式不生效
+- 原来上行只认 `_WAN`(eth1) egress 的 HTB（靠 LAN ingress skbedit mark 分类）。旁路没有 WAN，且上行
+  也从 LAN 口 egress（同一端口进出）→ 上行限速失效。
+- 修：`_prepare` 判 `_BYPASS`（默认路由走 LAN 且无 WAN 默认路由）→ `_UPD=""`；
+  `tree_build` 旁路时 LAN 口根类带宽按 down+up 合计，不建 WAN 树；
+  `tcgen.awk`/fallback 旁路时在 LAN 口同一棵树里加「上行类」classid `id+1000`（前源 IP u32 过滤 prio2），
+  下行仍按目的 IP（prio1）；`sync_stats` 旁路时从 LAN 口 classid>=1000 读上行计数（减 1000）；
+  `write_sig` 加 `bypass:` 字段（切模式会重建）。
+- 真机实测（Win10 经旁路网关 192.168.1.2，上下行 5Mbit）：下载 4.57 / 上传 4.75 Mbit ✓（原 424 / 700）。
+  路由模式回归：上行类不生成、行为不变（待 v34 verify 复核）。
+
+### 旁路模式其它功能实测（未改代码）
+- DNS 链：dnsmasq→chinadns-ng→ADG / trust 正常（baidu/youtube/google 均能解）；代理下载 200。
+- passwall 代理：Win10 curl google 200（conntrack 走 1041）✓；切换拓扑后需 passwall restart。
+- flowtable 设备自动变 `{br-lan}`；linkmon 不在镜像里（上轮已移除）；wanmgr 沉默不报错。
+- 发现：verify-v32 的「AdGuardHome 过滤生效」用 doubleclick（依赖旧 chnlist）——14:59 规则更新后
+  chnlist 不再含 doubleclick（改走 default-tag gfw→trust，不过滤）→ 两种模式下该断言都会假 FAIL，
+  v34 verify 改成直接查 ADG 5553（0.0.0.0）+ 选一个仍在 chnlist 的广告域。
