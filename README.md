@@ -15,6 +15,15 @@ LEDE / OpenWrt 自用定制集合：自研 LuCI 应用 + 上游组件覆盖。�
 | `packages/luci-app-speedlimit/` | 带宽限速（tc/HTB），与 Turbo ACC flow offload 同时开启仍生效 |
 | `packages/luci-app-online-update/` | LuCI 在线固件更新（校验 SHA256 后交给 sysupgrade） |
 | `packages/luci-app-bridge/` | 透明网桥管理 |
+| `packages/base-files-extra/` | `dns-stack-sync`（AdGuardHome+PassWall DNS 链路）、`factory-reset` |
+| `packages/luci-app-memrelease/` | 定时释放内存（cron + memrelease） |
+| `packages/luci-app-turboacc/` | BBR / flow offload / fullcone 开关 |
+| `packages/luci-app-multilink/` + `packages/wanmgr/` | 多 WAN 探测与链路状态（wanmgr daemon） |
+| `packages/luci-app-bridge/` | 透明网桥（L2 旁路）模式 |
+| `packages/overlay-expand/` | overlay 扩容 |
+| `packages/adguardhome/` | AdGuardHome 包与预置配置 |
+| `packages/luci-app-online-update/` | 在线固件更新（校验 SHA256 后 sysupgrade） |
+| `packages/luci-app-speedlimit/` | 带宽限速（tc/HTB），含代理上传兜底（nft meter）与旁路网关模式 |
 | `overrides/` | 对 feeds 内已有包的整文件覆盖 |
 | `docs/` | 背景结论与踩坑记录 |
 | `docs/release-todo.md` | **下次发版必须确认的改动**，发版前逐条勾掉 |
@@ -94,3 +103,36 @@ LuCI 包的 Makefile 末尾必须有这行注释，否则 `include/scan.mk` 不�
 ```make
 # call BuildPackage - OpenWrt buildroot signature
 ```
+
+
+## 部署模式（v34 起双模式）
+
+### 路由模式（默认）
+WAN 口（`eth1`）拨号/上级，LAN 桥 `br-lan` 192.168.1.1。
+DNS 链：`LAN:53 → dnsmasq → chinadns-ng → 国内: AdGuardHome(:5553) → 国内上游 / 其它: trust DNS 经 passwall 代理`。
+`speedlimit` 上行 = WAN 口 egress HTB（LAN 口 ingress `skbedit mark` → WAN 口按 `fw` 分类）+ nft meter 兜底（覆盖代理上传）。
+
+### 旁路网关（单臂 / 旁路由，v34 起支持）
+WAN 口不用（可无 `network.wan`）；LAN 口接主路由，本机 LAN 静态 IP 与主路由同段、网关指向主路由；
+客户端网关/DNS 指向本机。例：主路由 192.168.1.1，本机 192.168.1.2（`network.lan.ipaddr=192.168.1.2`、
+`gateway=192.168.1.1`、`dns=192.168.1.1`，删 `network.wan`/`wan6`）。
+- 默认路由走 LAN、无 WAN 默认路由时，`speedlimit` 自动进入旁路模式：
+  LAN 口根类带宽 = down + up，上行类挂在 LAN 口同一棵树上（`classid id+1000`，按源 IP 过滤），不再建 WAN 树。
+- 切换拓扑后执行一次 `/etc/init.d/passwall restart`，让 passwall 为新拓扑重建 nft / 策略路由。
+- 旁路下 DNS 链、passwall 代理、flow offload（flowtable 自动为 `{br-lan}`）同样工作；linkmon 不在此镜像。
+
+## 验收
+
+| 脚本 | 范围 |
+|---|---|
+| `tools/verify-v32.sh` | DNS 双模式（ADG 同开 / 单开 / 关）+ 释放内存 + 回归（49 项） |
+| `tools/verify-v33.sh` | 上行限速代理兜底（nft meter `ul_police`） |
+| `tools/verify-v34.sh` | 双模式断言（路由: WAN HTB/无上行类；旁路: LAN 上行类 id+1000 / src 过滤 / 无 WAN 树） |
+
+用法（设备上）：`sh /tmp/verify-v34.sh`。全部 PASS 后配合真机（Win10 虚拟机）实测：
+DNS（baidu/youtube/google）、passwall 代理、speedlimit 上下行（5Mbit 限速 ≈ 4.5–4.8 Mbps）、旁路网关同样过一遍。
+
+## 发布
+
+- v33-20261220：修复上行限速对代理流量不生效（nft meter）
+- v34-20261221：双模式兼容（路由 / 旁路网关）+ speedlimit 删除隐藏 + 提示 3s 自动消失 + verify 动态端口/过滤断言

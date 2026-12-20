@@ -43,10 +43,10 @@ if [ "$MODE" = "bypass" ]; then
 	chk "[ -z \"\$(tc qdisc show dev $wan 2>/dev/null | grep htb)\" ] || true" "旁路：不建 WAN 树（忽略不存在设备）"
 	if [ -n "$hid" ]; then
 		upid=$((hid + 1000))
-		chk "tc class show dev $lp | grep -q 'classid 10:${upid} '" "旁路：LAN 口有上行类 10:${upid}（主机 $hip）"
+		chk "tc class show dev $lp | grep -q 'htb 10:${upid} '" "旁路：LAN 口有上行类 10:${upid}（主机 $hip）"
 		chk "tc filter show dev $lp | grep -q 'flowid 10:${upid}'" "旁路：上行类 10:${upid} 的 u32 过滤存在"
 		chk "tc filter show dev $lp | grep -q 'at 12'" "旁路：上行过滤匹配源 IP（offset 12）"
-		chk "tc class show dev $lp | grep -q 'classid 10:${hid} '" "旁路：下行类 10:${hid} 仍在（按目的 IP）"
+		chk "tc class show dev $lp | grep -q 'htb 10:${hid} '" "旁路：下行类 10:${hid} 仍在（按目的 IP）"
 	else
 		ok "当前没有配置上行限速的主机，跳过上行类断言"
 	fi
@@ -54,7 +54,7 @@ else
 	chk "tc qdisc show dev $wan 2>/dev/null | grep -q htb" "路由：WAN 口 HTB 存在"
 	chk "tc filter show dev $wan parent 20: | grep -q 'fw'" "路由：WAN 口按 mark(fw) 分类"
 	# 路由模式 LAN 口不应出现上行类（classid 1xxx）
-	chk "! tc class show dev $lp | grep -q 'classid 10:1[0-9][0-9][0-9] '" "路由：LAN 口不生成上行类"
+	chk "! tc class show dev $lp | grep -q 'htb 10:1[0-9][0-9][0-9] '" "路由：LAN 口不生成上行类"
 fi
 
 echo "== 2. nft 上行兜底链（v33 回归）=="
