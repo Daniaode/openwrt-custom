@@ -140,7 +140,8 @@ if [ -x /etc/init.d/passwall ] && [ "$(uci -q get passwall.@global[0].enabled)" 
 			&& ok "chinadns-ng 默认走远程 DNS" || bad "chinadns-ng default-tag 不对"
 		nft list chain inet passwall PSW_DNS 2>/dev/null | grep -q 'redirect to' \
 			&& bad "PSW_DNS 仍在劫持 LAN:53" || ok "PSW_DNS 不再劫持 LAN:53"
-		grep -q 'server=127.0.0.1#15353' /tmp/dnsmasq.d/dnsmasq-passwall.conf 2>/dev/null \
+		cnp=$(awk '/^bind-port /{print $2; exit}' /tmp/etc/passwall/acl/default/chinadns_ng.conf 2>/dev/null); cnp=${cnp:-15353}
+		grep -q "server=127.0.0.1#$cnp" /tmp/dnsmasq.d/dnsmasq-passwall.conf 2>/dev/null \
 			&& ok "主 dnsmasq 指向 chinadns-ng" || bad "主 dnsmasq 没挂 chinadns-ng"
 	fi
 else

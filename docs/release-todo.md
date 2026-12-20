@@ -501,3 +501,14 @@ police（超速丢包，TCP 自行回落）：
 
 v33 正式版已发布：<https://github.com/Daniaode/openwrt-x86/releases/tag/v33-20261220>
 （release id `489366040`，prerelease=false，5 资产 uploaded；ext4-combined sha256 `b6577a6c…`，manifest `5de040fa…` 往返一致）
+
+## 2026-12-20 待入下个版本：verify 脚本去硬编码端口
+
+- `verify-v30/v31/v32.sh` 里 `grep 'server=127.0.0.1#15353'` 改为读
+  `/tmp/etc/passwall/acl/default/chinadns_ng.conf` 的 `bind-port` 再比对；
+  passwall 的 chinadns-ng 端口是 `get_new_port 15353` 动态取的，被占会顺延 15354…，
+  写死 15353 会误报 FAIL（功能不受影响）。
+- `verify-v32.sh` 里 `127.0.0.1:5553` / `--to-ports 5553` 同样改为从
+  AdGuardHome yaml `dns.port` 动态读取（默认 5553）。
+- VM 模拟端口顺延（两处 conf 改 15354）验证：verify-v32 仍 48/0 且打印「端口 15354」；
+  恢复后 48/0。
