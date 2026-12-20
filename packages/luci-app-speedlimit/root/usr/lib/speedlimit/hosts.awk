@@ -46,10 +46,26 @@ BEGIN {
 		v[s, o] = rhs
 	}
 
+	# ---------------------------------------------------------------- hidden
+	# 被「删除」的终端：ip|mac|until。抑制 ARP/KNOWN/配置来源的行，避免在线主机
+	# 删了又被 ARP 立刻带回来；一旦它重新拿到 DHCP 租约（见下）就撤销隐藏。
+	while ((getline l < hidden) > 0) {
+		n = split(l, f, "|")
+		if (n < 3) continue
+		if (f[3] + 0 <= now) continue
+		if (f[1] != "") hid_ip[f[1]] = 1
+		if (f[2] != "" && f[2] != "?") hid_mac[lc(f[2])] = 1
+	}
+	close(hidden)
+
 	# ---------------------------------------------------------------- leases
 	while ((getline l < leases) > 0) {
 		n = split(l, f, " ")
 		if (n < 4) continue
+		# 新的 DHCP 租约出现：主机重新上线，撤销删除隐藏
+		if ((f[3] in hid_ip) || (lc(f[2]) in hid_mac)) {
+			delete hid_ip[f[3]]; delete hid_mac[lc(f[2])]
+		}
 		if (f[4] != "*" && !(f[3] in lname)) lname[f[3]] = f[4]
 		if (f[2] != "" && !(f[3] in lmac)) lmac[f[3]] = lc(f[2])
 	}
@@ -170,6 +186,8 @@ BEGIN {
 }
 
 function emit(key, mac, ip, name, down, up, prio, gd, gu, asis,   nm, k) {
+	# 删除后的隐藏窗口内不出现在表里
+	if ((ip in hid_ip) || (mac != "" && mac != "?" && (lc(mac) in hid_mac))) return
 	# Name precedence, same as host_name(): an operator override wins, then
 	# the host-hints record, then the caller's name (DHCP lease), then the IP.
 	nm = name

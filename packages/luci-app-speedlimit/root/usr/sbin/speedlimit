@@ -218,6 +218,7 @@ up_devs() { printf '%s\n' "$_WAN"; }
 
 # ---------------------------------------------------------------- 主机表
 KNOWN=$DIR/known          # key|mac|ip|name|last_seen
+HIDDEN=$DIR/hidden        # ip|mac|until  删除后隐藏（不让 ARP/邻居把它立刻带回来）
 SNAP=$RUNDIR/hosts.new    # 本轮快照
 
 build_host_list() {
@@ -238,6 +239,7 @@ build_host_list() {
 		-v hints="$HOSTHINTS" \
 		-v neigh="$RUNDIR/neigh6" \
 		-v known="$KNOWN" \
+		-v hidden="$HIDDEN" \
 		-v now="$_NOW" -v keep="$keep" -v cidr="$_CIDR" \
 		-v out="$SNAP" -v kout="$RUNDIR/known.new"
 
@@ -659,9 +661,36 @@ do_del() {
 		/etc/init.d/dnsmasq restart >/dev/null 2>&1
 	fi
 
+	# 5) 记「隐藏」+ 删 ARP/邻居项 + 清 conntrack：
+	#    在线主机的 ARP 还在，下一次 sync 会被 hosts.awk 重新发现并显示回来。
+	#    hidden 让 ARP/KNOWN/配置来源的行先不出现；等它重新拿到 DHCP 租约
+	#    （或再次保存限速）就自动恢复显示。
+	hidden_add "$ip" "$mac"
+	ip neigh del "$ip" dev "$_LANIF" 2>/dev/null
+	ip neigh del "$ip" 2>/dev/null
+	flush_flows "$ip"
+
 	rm -f "$SIGF"
 	log "del $ip $mac"
 	do_sync
+}
+
+# 隐藏一个被删除的主机：$HIDDEN 每行 ip|mac|until（TTL 默认 86400s）。
+hidden_add() {
+	local ip="$1" mac="$2" ttl now
+	ttl=$(cfg settings.hide_ttl); ttl=${ttl:-86400}
+	now=$(date +%s)
+	[ -f "$HIDDEN" ] && {
+		awk -F'|' -v now="$now" '$3 + 0 > now' "$HIDDEN" > "$HIDDEN.tmp" 2>/dev/null && mv -f "$HIDDEN.tmp" "$HIDDEN"
+	}
+	printf '%s|%s|%s\n' "$ip" "$mac" "$(( now + ttl ))" >> "$HIDDEN"
+}
+
+# 撤销隐藏（再次保存限速 / 改名时调用）
+hidden_del() {
+	local ip="$1"
+	[ -n "$ip" ] && [ -f "$HIDDEN" ] || return 0
+	awk -F'|' -v ip="$ip" '$1 != ip' "$HIDDEN" > "$HIDDEN.tmp" 2>/dev/null && mv -f "$HIDDEN.tmp" "$HIDDEN"
 }
 
 restore_bans() {
@@ -835,6 +864,7 @@ case "$1" in
 		for kv in "$@"; do
 			uci set "$COF.$sec.${kv%%=*}=${kv#*=}"
 		done
+		hidden_del "$ip"
 		if [ -z "$(uci -q get "$COF.$sec.mac")" ]; then
 			m=$(awk -v i="$ip" '$1==i{print $4; exit}' /proc/net/arp 2>/dev/null)
 			if [ -n "$m" ] && [ "$m" != "00:00:00:00:00:00" ]; then
@@ -867,6 +897,7 @@ case "$1" in
 		fi
 		uci set "$COF.$sec.name=$nm"
 		uci commit "$COF"
+		hidden_del "$ip"
 		mac=$(uci -q get "$COF.$sec.mac"); [ -n "$mac" ] || mac=$(awk -v i="$ip" '$1==i{print $4; exit}' /proc/net/arp 2>/dev/null)
 		if [ -n "$mac" ] && [ "$mac" != "00:00:00:00:00:00" ] && [ "$mac" != "?" ]; then
 			dsec=""

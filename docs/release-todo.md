@@ -512,3 +512,26 @@ v33 正式版已发布：<https://github.com/Daniaode/openwrt-x86/releases/tag/v
   AdGuardHome yaml `dns.port` 动态读取（默认 5553）。
 - VM 模拟端口顺延（两处 conf 改 15354）验证：verify-v32 仍 48/0 且打印「端口 15354」；
   恢复后 48/0。
+
+## 2026-12-20 待入下个版本：speedlimit 删除/提示 + passwall 分流/ACL 结论
+
+### speedlimit
+- **删除后在线主机仍显示**：根因——在线主机的 ARP/邻居还在，`hosts.awk` 每轮从 ARP 重新发现 → 行又回来。
+  修法：`do_del` 追加 `hidden_add`（写 `/etc/speedlimit/hidden`：`ip|mac|until`，默认 TTL 86400s）
+  + `ip neigh del <ip>` + `flush_flows`；`hosts.awk` 读 hidden 抑制 ARP/KNOWN/配置来源的行，
+  直到重新拿到 DHCP 租约（leases 命中即撤销隐藏）或再次「保存限速 / 改名」（`hidden_del`）。
+  VM 实测（netns .50 在线）：del 后 live.json 无 .50（ARP 仍存在也压住），KNOWN 同步删。
+- **保存成功提示不消失**：`ui.addNotification(...)` → `ui.addTimeLimitedNotification(..., 3000, 'info')`
+  （错误类 5000ms）；speedlimit.js 共 6 处。LuCI `ui.js` 里该方法存在（自动 fade-out + remove）。
+- PKG_RELEASE 2 -> 3。
+
+### passwall
+- **代理列表**（`/etc/passwall/rules/proxy_host` → `/tmp/etc/passwall_tmp/user_rules/proxy_host`）：
+  实测加 `www.qq.com` + 重启（UI 保存会置 `flush_set=1` 触发重建）→ chinadns-ng 走 proxylist
+  → 经 trust DNS 解析（得到 43.169.32.67）→ 进 `psw_black` → nft PSW_NAT `redirect to :1041`
+  → 代理节点出去（conntrack 证实）。**生效**。注意：CLI 改文件不置 flush_set 时缓存不会重建。
+- **访问控制**：`passwall.@global[0].acl_enable=0`（默认关）→ 没开自然不生效。
+  临时开 `acl_enable=1` + 规则（source 192.168.1.50, mode=1 Proxy, use_global_config=1）：
+  nft 生成 ACL 规则（按源 IP 的 PSW_MANGLE/PSW_NAT 规则，acl-test 注释），nft trace 命中 ACL 规则
+  → 流量按 chn_list=direct 走直连（baidu 200）。→ 功能正常；测完已还原（acl_t1 删除、acl_enable=0）。
+  注意：ACL 规则里若自己选节点（不用 use_global_config）需要该节点/独立 DNS 能起来，否则等同没配。

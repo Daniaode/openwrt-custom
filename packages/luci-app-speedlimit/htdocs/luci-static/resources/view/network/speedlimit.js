@@ -267,10 +267,10 @@ return view.extend({
 					'class': 'btn cbi-button cbi-button-apply',
 					click: function() {
 						return callSetConfig(dlVal.value, ulVal.value, iv.value, '1').then(function() {
-							ui.addNotification(null, E('p', {}, [ '线路带宽已保存，限速已重建' ]), 'info');
+							ui.addTimeLimitedNotification(null, E('p', {}, [ '线路带宽已保存，限速已重建' ]), 3000, 'info');
 							return callGetConfig().then(function(c) { self.cfg = c; self.renderCfg(); });
 						}).catch(function(e) {
-							ui.addNotification(null, E('p', {}, [ '保存失败: ' + e ]), 'danger');
+							ui.addTimeLimitedNotification(null, E('p', {}, [ '保存失败: ' + e ]), 5000, 'danger');
 						});
 					}
 				}, [ '保存线路' ]),
@@ -682,10 +682,10 @@ return view.extend({
 								return callSetLimit(h.ip, h.mac, name,
 									dlVal.value, dlUnit.value, ulVal.value, ulUnit.value, prio.value)
 									.then(function() {
-										ui.addNotification(null, E('p', {}, [ '已保存 ' + h.ip + ' 的限速' ]), 'info');
+										ui.addTimeLimitedNotification(null, E('p', {}, [ '已保存 ' + h.ip + ' 的限速' ]), 3000, 'info');
 										return self.refresh();
 									}).catch(function(e) {
-										ui.addNotification(null, E('p', {}, [ '保存失败: ' + e ]), 'danger');
+										ui.addTimeLimitedNotification(null, E('p', {}, [ '保存失败: ' + e ]), 5000, 'danger');
 									});
 							}
 						}, [ '保存' ]),
@@ -813,7 +813,7 @@ return view.extend({
 						return callHSchedSave(id, h.ip, h.mac, en.checked ? '1' : '0', days,
 							sh.value, eh.value, dn.value, up.value)
 							.then(function() {
-								ui.addNotification(null, E('p', {}, [ '定时规则已保存' ]), 'info');
+								ui.addTimeLimitedNotification(null, E('p', {}, [ '定时规则已保存' ]), 3000, 'info');
 								return self.refresh();
 							});
 					}
@@ -837,7 +837,7 @@ return view.extend({
 						var v = (nm.value || '').trim();
 						ui.hideModal();
 						return callSetName(h.ip, v).then(function() {
-							ui.addNotification(null, E('p', {}, [ '已更新 ' + h.ip + ' 的名称' ]), 'info');
+							ui.addTimeLimitedNotification(null, E('p', {}, [ '已更新 ' + h.ip + ' 的名称' ]), 3000, 'info');
 							return self.refresh();
 						});
 					}
