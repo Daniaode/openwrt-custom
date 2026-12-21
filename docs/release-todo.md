@@ -577,3 +577,23 @@ v33 正式版已发布：<https://github.com/Daniaode/openwrt-x86/releases/tag/v
   （release id 490298153，prerelease=false，5 资产 uploaded；ext4-combined sha256 061b284e…）
 - 注意：sysupgrade 会清 /root（bypass 测试备份没留），恢复路由配置是手写 uci（lan 192.168.1.1 / 删 gateway,dns / 加回 wan+wan6 dhcp/dhcpv6）
 - README 已更新（双模式说明 / 功能组件 / 验收脚本）
+
+## 2026-12-21 23:3x 新问题（v35 待办）
+
+### 1. 保留配置升级后 root 密码被重置成默认
+根因：`packages/base-files-extra/95-root-shadow-fix`（装到 /etc/uci-defaults，保留配置升级后会再跑一次）
+检测到 `/etc/shadow` root 哈希是 `$1$`(MD5) 就替换成固定 SHA-512（即默认口令 "password"）。
+实测本固件 musl 1.2.5 自带 crypt_md5（crypt_r.c `$1$` → __crypt_md5），用 ubus session login 验证：
+MD5 哈希的 "testpw" 登录成功、原密码失败 → MD5 验证正常，脚本的替换完全没必要。
+修复：删除 95-root-shadow-fix（仓库已移除，install-packages.sh 下次同步会 prune）。
+验证（待 v35 构建后）：改一个自定义密码（MD5 & SHA512 各一次）→ 保留配置 sysupgrade → 密码不变仍可登录。
+
+### 2. passwall dns_shunt 换 dnsmasq / smartdns 时 ADG+分流是否生效（排查中）
+- 现状 dns-stack-sync 写死 chinadns-ng 配套：`dns_redirect=0` + `direct_dns=127.0.0.1:5553` + `chinadns_ng_default_tag=gfw`。
+- **dns_shunt=dnsmasq 实测（23:29）**：passwall 走 `dns_redirect=0` 分支（helper_dnsmasq stretch/add_rule 写主 dnsmasq 规则），
+  生成 `/tmp/etc/passwall/acl/default/dnsmasq.d`（**符号链接** → `/tmp/etc/passwall_tmp/dnsmasq_default`），
+  其中 `001-server.conf` 的 gfw/代理域名 → 127.0.0.1#15353（它临时起的 chinadns-ng -d gfw 远程侧）、
+  `ipset.conf` 的 nftset=/.domain/4#inet#passwall#psw_chn…；`dnsmasq-passwall.conf` 有 server=127.0.0.1#5553(ADG)。
+  但是：主 dnsmasq 在 ujail 里挂载 addnmount 时碰到符号链接 → `cannot access directory ...dnsmasq.d: No such file or directory`
+  → dnsmasq FAILED to start → crash loop → **DNS 全挂**。→ 需要修（真目录/挂载真实目标路径/去掉该符号链接）。
+- smartdns：待测。
