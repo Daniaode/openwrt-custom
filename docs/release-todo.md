@@ -631,3 +631,14 @@ MD5 哈希的 "testpw" 登录成功、原密码失败 → MD5 验证正常，脚
 - 删 95-root-shadow-fix（留配置升级密码不再被重置成 default；musl MD5 可验证）
 - passwall dns_shunt 三种都兼容 ADG：dnsmasq（helper real dir + dnsmasq init addnmount）、smartdns（SMARTDNS_DIRECT_DNS 条件）、chinadns-ng（基线）
 - 标签 v35-20261222 (min-tag-seq 35)
+
+### 2e. v35 构建后 smartdns shunt 又回退的根因 & 最终修法
+v35 镜像里 app.sh 补丁在（1a5585…），但 smartdns direct 组还是 223.5.5.5：
+`LOCAL_DNS` 被 `smartdns_direct_dns` 空→但 app.sh 走 `get_direct_dns_mode` 返回 auto 分支（smartdns）……实测：
+只有显式设置 `passwall.@global[0].smartdns_direct_dns=127.0.0.1:5553` 才生效。
+→ 最终修在 dns-stack-sync：ADG 启用 & passwall 启用时
+   - dns_shunt=smartdns → 设 smartdns_direct_dns=127.0.0.1:<adg_port>
+   - 其它 shunt → 若 smartdns_direct_dns 是 127.0.0.1:* 就删掉（还原）
+   - ADG 关闭分支也删掉 127.0.0.1:* 的 smartdns_direct_dns
+VM 实测（v35 + 新 dns-stack-sync）：smartdns shunt → conf `server 127.0.0.1:5553 ... -group direct`、doubleclick→0.0.0.0 ✓；
+切回 chinadns-ng → smartdns_direct_dns 清空、DNS 正常 ✓

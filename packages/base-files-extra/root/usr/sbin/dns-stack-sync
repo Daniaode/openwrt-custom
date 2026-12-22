@@ -47,6 +47,9 @@ enabled=$(uci -q get "$CONFIGURATION.@$CONFIGURATION[0].enabled" 2>/dev/null)
 				uci -q delete passwall.@global[0].direct_dns_mode
 				[ "$(uci -q get passwall.@global[0].chinadns_ng_default_tag)" = "gfw" ] && \
 					uci -q set passwall.@global[0].chinadns_ng_default_tag='none'
+				case "$(uci -q get passwall.@global[0].smartdns_direct_dns)" in
+					127.0.0.1:*) uci -q delete passwall.@global[0].smartdns_direct_dns ;;
+				esac
 				uci commit passwall
 				logger -t dns-stack-sync "AdGuardHome 未启用，已还原 passwall 直连 DNS"
 				;;
@@ -125,6 +128,16 @@ if [ -n "$pw_installed" ] && [ "$pw_enabled" = "1" ]; then
 		uci set passwall.@global[0].direct_dns="127.0.0.1:$adg_port"; pc=1; }
 	[ "$(uci -q get passwall.@global[0].chinadns_ng_default_tag)" = "gfw" ] || {
 		uci set passwall.@global[0].chinadns_ng_default_tag='gfw'; pc=1; }
+	# smartdns shunt 用独立的 smartdns_direct_dns（direct 组）——空时会回落到 223.5.5.5 绕过 ADG，
+	# 这里统一指到 ADG；其它 shunt 模式如果残留我们的 127.0.0.1 值就清掉。
+	if [ "$(uci -q get passwall.@global[0].dns_shunt)" = "smartdns" ]; then
+		[ "$(uci -q get passwall.@global[0].smartdns_direct_dns)" = "127.0.0.1:$adg_port" ] || {
+			uci set passwall.@global[0].smartdns_direct_dns="127.0.0.1:$adg_port"; pc=1; }
+	else
+		case "$(uci -q get passwall.@global[0].smartdns_direct_dns)" in
+			127.0.0.1:*) uci -q delete passwall.@global[0].smartdns_direct_dns; pc=1 ;;
+		esac
+	fi
 	if [ "$pc" = "1" ]; then
 		uci commit passwall
 		logger -t dns-stack-sync "PassWall: dns_redirect=0, direct_dns=127.0.0.1:$adg_port, default=gfw"
