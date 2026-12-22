@@ -650,3 +650,16 @@ VM 实测（v35 + 新 dns-stack-sync）：smartdns shunt → conf `server 127.0.
 - 发布：https://github.com/Daniaode/openwrt-x86/releases/tag/v35-20261222
   ext4-combined sha256 2148507b9a8a86313e7374d7c2e88c6cec2de7f90212a5a8d9b7db55b6154e9e
 - 未做：旁路模式回归（v35 时间关系）、172.16.99.78 空载优化（只采样了：AdGuardHome 每 20s ~19 ticks 是大头）
+
+### v35 补测（2026-12-22 下午）
+- **旁路模式回归（v35）**：VM 切旁路拓扑（netns mr 主路由 192.168.1.1 + br-lan .2 + 删 wan/wan6 + passwall restart）
+  · verify-v34 旁路 15/0 ✓（上行类 10:1100 / src 过滤 / 无 WAN 树 / nft meter / skbedit / dst 过滤）
+  · Win10 真机（网关/DNS=.2）：DNS baidu/youtube ✓；google 200 ✓；doubleclick→0.0.0.0 ✓（ADG）
+  · 限速 5Mbit：下载 4.58 / 上传 4.17 Mbps ✓（先禁掉 Win10 的 172.16.99.55 网卡避免直连旁路）
+  · 还原路由模式：verify-v34 8/0 ✓；Windows 回 DHCP；VM 重启后 eth1 DHCP → 172.16.99.111（新租约）✓
+- **172.16.99.78 空载优化**：
+  · 采样：AdGuardHome ~19 ticks/20s 最大，其后 rpcd 8、zerotier/vmtoolsd/dnsmasq/sing-box 2-3
+  · 做：删掉 crontab 每分钟 `/usr/bin/adg53-watch.sh`（该脚本不存在→cron 每分钟空跑 sh）；
+        AGH `cache_enabled: true`（原 false，cache_size 4MB）；`querylog.file_enabled: false`（不落盘）
+  · 复测 30s：busy=488 idle=11455（2x30s 后 busy ~8%），load 0.26→0.22-0.24；AGH 不再出现在 top delta 头部
+  · 备份：/root/AdGuardHome.yaml.bak-*
