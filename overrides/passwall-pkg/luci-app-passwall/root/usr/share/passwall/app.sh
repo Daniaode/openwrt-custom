@@ -1071,7 +1071,7 @@ stop_crontab() {
 
 get_direct_dns_mode() {
 	# SmartDNS 使用独立直连列表，其余 DNS 分流模式继续读取原来的设置。
-	if [ "$ENABLED_DEFAULT_ACL" = "1" ] && [ "$DNS_SHUNT" = "smartdns" ]; then
+	if [ "$DNS_SHUNT" = "smartdns" ]; then
 		echo auto
 	else
 		config_n_get @global[0] direct_dns_mode "auto"
@@ -1911,7 +1911,7 @@ get_config() {
 
 	SMARTDNS_LOCAL_PORT=0
 	SMARTDNS_DIRECT_DNS=
-	if [ "$ENABLED_DEFAULT_ACL" = "1" ] && [ "$DNS_SHUNT" = "smartdns" ]; then
+	if [ "$DNS_SHUNT" = "smartdns" ]; then
 		# 显式列出空白字符，兼容未启用字符类支持的 BusyBox tr。
 		SMARTDNS_DIRECT_DNS=$(config_n_get @global[0] smartdns_direct_dns | tr -s ' \t\r\n\v\f' '|' | sed 's/^|//;s/|$//')
 		[ "$SMARTDNS_DIRECT_DNS" = "nil" ] && SMARTDNS_DIRECT_DNS=

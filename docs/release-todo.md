@@ -617,3 +617,12 @@ MD5 哈希的 "testpw" 登录成功、原密码失败 → MD5 验证正常，脚
   当前全局节点非 nodes/socks → ENABLED_DEFAULT_ACL=0 → SMARTDNS_DIRECT_DNS 空 → helper 回落 223.5.5.5
   → 修法：dns-stack-sync 在 ADG 启用 & dns_shunt=smartdns 时设 `passwall.@global[0].smartdns_direct_dns=127.0.0.1:<adg port>`，
     或改 app.sh 的 SMARTDNS_DIRECT_DNS 计算条件（无条件用 direct_dns）
+
+### 2d. smartdns shunt 修 ADG direct（`2d77b54` 之后）
+- app.sh 两处 `[ "$ENABLED_DEFAULT_ACL" = "1" ] && [ "$DNS_SHUNT" = "smartdns" ]` 的条件去掉 ENABLED_DEFAULT_ACL 限制
+  → smartdns_direct_dns 空时 SMARTDNS_DIRECT_DNS=$LOCAL_DNS(=direct_dns=ADG 127.0.0.1:5553)
+- VM 实测（dns_shunt=smartdns）：baidu ✓ google ✓ **doubleclick → 0.0.0.0（ADG 过滤 ✓）**；psw sets ✓
+- 结论：三种 shunt（chinadns-ng / dnsmasq / smartdns）在 dns-stack-sync 现有设置（dns_redirect=0, direct_dns=ADG, default_tag=gfw）下都能配合 ADG
+  · dnsmasq 需两个修：helper real-dir + dnsmasq init addnmount
+  · smartdns 需 app.sh 的 SMARTDNS_DIRECT_DNS 条件修正
+  · 待补：ADG 开/关 × passwall 开/关 4 组合回归 + verify-v35 + 构建
