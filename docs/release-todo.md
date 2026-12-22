@@ -674,3 +674,13 @@ VM 实测（v35 + 新 dns-stack-sync）：smartdns shunt → conf `server 127.0.
 - AGH uci-defaults 生效：cache_enabled: true / querylog file_enabled: false ✓
 - 发布：https://github.com/Daniaode/openwrt-x86/releases/tag/v36-20261222
   ext4-combined sha256 4460388fb50db03a08dca21a1fd066801b3da04ba1b4dd05ca03bbbe260128ed
+
+## 2026-12-23 v37：安全修复（OpenWrt 2026-12 安全公告批次）
+- **GHSA-788h-w5m4-j5xv / CVE-2026-53921**（uhttpd /ubus 预认证堆破坏 → root；13 年历史，CVSS 9.8）：
+  uhttpd 2025-10-03 → 2026-11-05 (`93b05e0b`, 25.12.7 同款修复)
+- procd 2026-06-17 → 2026-12-14 (`e9c33ebe`)：hotplug.* 环境变量注入 root（GHSA-prm4-4v9v-r56r）、伪造 uevent（GHSA-mj72-jhc6-x82j）；删失效 riscv 补丁
+- rpcd 2026-07-19 → 2026-10-04 (`d99f703e`)：session id 出现在文件名（GHSA-r2w2-q7cw-cfp2）；原版已含 symlink ACL 修复 e37ed9d8
+- libubox 2026-07-21 → 2026-11-03 (`20bea2ba`)：blobmsg_format_json OOB（GHSA-r59q-rcp6-w5j2）
+- odhcpd 2026-06-28 → 2026-12-20 (`666cf43f`)
+- ustream-ssl 2026-03-01 → 2026-12-16 (`56be6cb4`)：证书不匹配仍发 pending data（GHSA-w2jm-pvcf-5gwp）
+- 脚本化：`tools/security-bump-v37.sh`；tag v37-20261223 (min-tag-seq 37)
