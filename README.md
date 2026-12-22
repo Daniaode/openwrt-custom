@@ -136,3 +136,4 @@ DNS（baidu/youtube/google）、passwall 代理、speedlimit 上下行（5Mbit �
 
 - v33-20261220：修复上行限速对代理流量不生效（nft meter）
 - v34-20261221：双模式兼容（路由 / 旁路网关）+ speedlimit 删除隐藏 + 提示 3s 自动消失 + verify 动态端口/过滤断言
+- v35-20261222：留配置升级保留密码（删除 95-root-shadow-fix）+ passwall 三种 DNS 分流（chinadns-ng/dnsmasq/smartdns）都兼容 AdGuardHome
