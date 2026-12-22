@@ -668,3 +668,9 @@ VM 实测（v35 + 新 dns-stack-sync）：smartdns shunt → conf `server 127.0.
 - 96-adguardhome-idle uci-defaults：AGH cache_enabled=true、querylog file_enabled=false（78 上空载优化的固件化）
 - verify-v34 增加第 5 节：当前 dns_shunt 的 DNS/ADG 过滤 + 各 shunt 配置断言
 - 标签 v36-20261222 (min-tag-seq 36)
+
+### v36 验收结果
+- v36 flash（留配置）→ verify-v32 49/0 · verify-v33 8/0 · verify-v34 9/0（路由模式）
+- AGH uci-defaults 生效：cache_enabled: true / querylog file_enabled: false ✓
+- 发布：https://github.com/Daniaode/openwrt-x86/releases/tag/v36-20261222
+  ext4-combined sha256 4460388fb50db03a08dca21a1fd066801b3da04ba1b4dd05ca03bbbe260128ed
