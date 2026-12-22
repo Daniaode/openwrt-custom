@@ -626,3 +626,8 @@ MD5 哈希的 "testpw" 登录成功、原密码失败 → MD5 验证正常，脚
   · dnsmasq 需两个修：helper real-dir + dnsmasq init addnmount
   · smartdns 需 app.sh 的 SMARTDNS_DIRECT_DNS 条件修正
   · 待补：ADG 开/关 × passwall 开/关 4 组合回归 + verify-v35 + 构建
+
+### v35 内容
+- 删 95-root-shadow-fix（留配置升级密码不再被重置成 default；musl MD5 可验证）
+- passwall dns_shunt 三种都兼容 ADG：dnsmasq（helper real dir + dnsmasq init addnmount）、smartdns（SMARTDNS_DIRECT_DNS 条件）、chinadns-ng（基线）
+- 标签 v35-20261222 (min-tag-seq 35)
