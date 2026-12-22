@@ -79,3 +79,15 @@ fi
 
 echo "== 结果: PASS=$PASS FAIL=$FAIL =="
 [ "$FAIL" -eq 0 ]
+
+echo "== 5. 3 种 DNS 分流（chinadns-ng / dnsmasq / smartdns）兼容 ADG =="
+shunt=$(uci -q get passwall.@global[0].dns_shunt)
+echo "  (current dns_shunt=$shunt)"
+chk "nslookup -type=A baidu.com 127.0.0.1 | grep -q '^Address'" "当前 shunt 国内域名可解析（baidu）"
+chk "nslookup -type=A www.google.com 127.0.0.1 | grep -q '^Address'" "当前 shunt 海外域名可解析（google）"
+chk "nslookup -type=A doubleclick.net 127.0.0.1 | grep -q '0\.0\.0\.0'" "当前 shunt ADG 过滤生效（doubleclick→0.0.0.0）"
+case "$shunt" in
+	dnsmasq)   chk "grep -q conf-dir= /tmp/dnsmasq.d/dnsmasq-passwall.conf" "dnsmasq shunt：主 dnsmasq 挂了 passwall conf-dir" ;;
+	smartdns)  chk "grep -q '127.0.0.1:5553\\|127.0.0.1#5553' /tmp/etc/passwall/acl/default/smartdns.conf" "smartdns shunt：direct 组指到 ADG" ;;
+	chinadns-ng) chk "grep -q 'china-dns 127.0.0.1#5553' /tmp/etc/passwall/acl/default/chinadns_ng.conf" "chinadns-ng shunt：china-dns=ADG" ;;
+esac

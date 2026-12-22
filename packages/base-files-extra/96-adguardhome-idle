@@ -1,0 +1,25 @@
+#!/bin/sh
+# 空载优化：AdGuardHome 开 DNS 缓存（原来 cache_enabled:false，cache_size 4MB 已配）
+# 且 querylog 不落盘（file_enabled: true -> false，5MB+ 文件不再每秒写）。
+# 幂等：只改 yaml 里对应的两行；改完下次 AdGuardHome 启动生效。
+[ -n "$IPKG_INSTROOT" ] && exit 0
+
+CFG=/etc/AdGuardHome.yaml
+[ -f "$CFG" ] || exit 0
+
+changed=0
+if grep -q '^  cache_enabled: false$' "$CFG"; then
+	sed -i 's/^  cache_enabled: false$/  cache_enabled: true/' "$CFG"
+	changed=1
+fi
+if awk 'BEGIN{f=0} /^querylog:/{f=1; next} /^[a-z]/{f=0} f && /^  file_enabled: true$/{found=1} END{exit !found}' "$CFG"; then
+	awk '
+		/^querylog:/ { f=1 }
+		/^[a-z]/ && !/^querylog:/ { f=0 }
+		f && /^  file_enabled: true$/ { sub(/true/, "false") }
+		{ print }
+	' "$CFG" > "$CFG.tmp" && cat "$CFG.tmp" > "$CFG" && rm -f "$CFG.tmp"
+	changed=1
+fi
+[ "$changed" = "1" ] && logger -t adguardhome-idle "AdGuardHome: cache_enabled=true, querylog file_enabled=false"
+exit 0

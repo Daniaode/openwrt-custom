@@ -663,3 +663,8 @@ VM 实测（v35 + 新 dns-stack-sync）：smartdns shunt → conf `server 127.0.
         AGH `cache_enabled: true`（原 false，cache_size 4MB）；`querylog.file_enabled: false`（不落盘）
   · 复测 30s：busy=488 idle=11455（2x30s 后 busy ~8%），load 0.26→0.22-0.24；AGH 不再出现在 top delta 头部
   · 备份：/root/AdGuardHome.yaml.bak-*
+
+### v36 内容（2026-12-22 下午）
+- 96-adguardhome-idle uci-defaults：AGH cache_enabled=true、querylog file_enabled=false（78 上空载优化的固件化）
+- verify-v34 增加第 5 节：当前 dns_shunt 的 DNS/ADG 过滤 + 各 shunt 配置断言
+- 标签 v36-20261222 (min-tag-seq 36)
