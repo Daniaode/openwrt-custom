@@ -776,7 +776,12 @@ function add_rule(var)
 
 	if USE_CHINADNS_NG == "0" then
 		api.remove(TMP_DNSMASQ_PATH)
-		fs.symlink(CACHE_DNS_PATH, TMP_DNSMASQ_PATH)
+		-- symlink(CACHE_DNS_PATH -> TMP_DNSMASQ_PATH) breaks ujail: addnmount only
+		-- mounts TMP_DNSMASQ_PATH, the link target is outside the jail ->
+		-- "cannot access directory" -> dnsmasq FAILED to start / crash loop.
+		-- Use a real directory + copy (a few small conf files) so addnmount works.
+		fs.mkdir(TMP_DNSMASQ_PATH)
+		sys.call(string.format("cp -a %s/. %s/ 2>/dev/null", CACHE_DNS_PATH, TMP_DNSMASQ_PATH))
 	end
 
 	if DNSMASQ_CONF_FILE ~= "nil" then

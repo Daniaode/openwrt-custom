@@ -162,3 +162,9 @@ copy "$SRC/passwall/etc/init.d/passwall" \
      "$TOPDIR/feeds/luci/applications/luci-app-passwall/root/etc/init.d/passwall"
 
 echo "overrides applied"
+
+# dnsmasq: this tree's init never reads uci `addnmount` (passwall uses it to
+# mount /tmp/etc/passwall/acl/default/dnsmasq.d into the ujail); without it
+# dns_shunt=dnsmasq crash-loops with "cannot access directory".
+copy "$SRC/dnsmasq/files/dnsmasq.init" \
+     "$TOPDIR/package/network/services/dnsmasq/files/dnsmasq.init"

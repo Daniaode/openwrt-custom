@@ -597,3 +597,23 @@ MD5 哈希的 "testpw" 登录成功、原密码失败 → MD5 验证正常，脚
   但是：主 dnsmasq 在 ujail 里挂载 addnmount 时碰到符号链接 → `cannot access directory ...dnsmasq.d: No such file or directory`
   → dnsmasq FAILED to start → crash loop → **DNS 全挂**。→ 需要修（真目录/挂载真实目标路径/去掉该符号链接）。
 - smartdns：待测。
+
+### 2b. dnsmasq shunt 修复（2 层根因）
+1) helper_dnsmasq.lua: `USE_CHINADNS_NG==0` 时原来是 `fs.symlink(CACHE_DNS_PATH, TMP_DNSMASQ_PATH)`；
+   dnsmasq 在 ujail 里 addnmount 挂的是链接路径，目标不在 jail → `cannot access directory` → crash loop。
+   改为真目录 + `cp -a CACHE_DNS_PATH/. TMP_DNSMASQ_PATH/`（lua 注释注意是 `--` 不是 `#`）。
+2) 本树 package/network/services/dnsmasq/files/dnsmasq.init 不读 uci `addnmount`（EXTRA_MOUNT 只来自 addn-hosts 等）
+   → `dhcp.@dnsmasq[0].addnmount` 被忽略 → jail 里仍看不到目录。
+   修：overrides/dnsmasq/files/dnsmasq.init 打补丁（EXTRA_MOUNT="" 后加 `config_get EXTRA_MOUNT "$cfg" addnmount`），
+   apply.sh 加 copy 行。
+3) 实测（VM v34 + 部署两文件，dns_shunt=dnsmasq）：dnsmasq 正常起；baidu 解析 ✓；doubleclick→0.0.0.0（ADG 过滤 ✓）；
+   google 解析 ✓（一度 timeout 是 hysteria 刚重启的瞬态）；curl google 200 ✓；psw_chn/gfw 集合有元素 ✓
+
+### 2c. smartdns shunt 实测（部分生效）
+- smartdns 正常起；baidu/google 解析 ✓；psw_chn/psw_gfw 有元素 ✓；curl google ✅（待再确认）
+- ❌ ADG 过滤不生效：smartdns.conf 里 `server 223.5.5.5 -group direct`、`domain-rules /./ -nameserver direct`
+  （direct 组用的是 223.5.5.5，不是 ADG 127.0.0.1:5553）→ doubleclick 返回真实 IP
+  原因：app.sh 只在 `ENABLED_DEFAULT_ACL=1 && DNS_SHUNT=smartdns` 时才把 smartdns_direct_dns 设为 LOCAL_DNS(direct_dns=ADG)；
+  当前全局节点非 nodes/socks → ENABLED_DEFAULT_ACL=0 → SMARTDNS_DIRECT_DNS 空 → helper 回落 223.5.5.5
+  → 修法：dns-stack-sync 在 ADG 启用 & dns_shunt=smartdns 时设 `passwall.@global[0].smartdns_direct_dns=127.0.0.1:<adg port>`，
+    或改 app.sh 的 SMARTDNS_DIRECT_DNS 计算条件（无条件用 direct_dns）
