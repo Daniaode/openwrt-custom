@@ -684,3 +684,11 @@ VM 实测（v35 + 新 dns-stack-sync）：smartdns shunt → conf `server 127.0.
 - odhcpd 2026-06-28 → 2026-12-20 (`666cf43f`)
 - ustream-ssl 2026-03-01 → 2026-12-16 (`56be6cb4`)：证书不匹配仍发 pending data（GHSA-w2jm-pvcf-5gwp）
 - 脚本化：`tools/security-bump-v37.sh`；tag v37-20261223 (min-tag-seq 37)
+
+### v37 验收结果（2026-12-23）
+- uhttpd 2026-11-05-93b05e0b-2 / procd 2026-12-14-e9c33ebe-1 / rpcd 2026-10-04-d99f703e-1 已入镜像
+- /ubus 正常响应（未登录 → Access denied）；uhttpd strings 含新校验
+- verify-v34 全 PASS（含 3-shunt 第 5 节）；baidu/google/doubleclick→0.0.0.0
+- 发布：https://github.com/Daniaode/openwrt-x86/releases/tag/v37-20261223
+  ext4-combined sha256 f3f8e42845f91e55eb7c62e6d72c99a77a29f7da9ff668c9d7c6d429973a4274
+- 提交：6a4a3e4（security bumps）
