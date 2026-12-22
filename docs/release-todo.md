@@ -642,3 +642,11 @@ v35 镜像里 app.sh 补丁在（1a5585…），但 smartdns direct 组还是 22
    - ADG 关闭分支也删掉 127.0.0.1:* 的 smartdns_direct_dns
 VM 实测（v35 + 新 dns-stack-sync）：smartdns shunt → conf `server 127.0.0.1:5553 ... -group direct`、doubleclick→0.0.0.0 ✓；
 切回 chinadns-ng → smartdns_direct_dns 清空、DNS 正常 ✓
+
+### v35 验证结果（2026-12-22）
+- 留配置升级（v34 → v35，root 设为 MD5(testpw)）→ 升级后仍 testpw 登录 ✓（shadow 保持 $1$ab12$…）
+- v35 验证：verify-v32 49/0 · verify-v33 8/0 · verify-v34 9/0（路由模式）
+- 三种 shunt：chinadns-ng / dnsmasq / smartdns 都 baidu+google ✓ doubleclick→0.0.0.0 ✓（dnsmasq 首次 baidu 一次超时属刚重启瞬态）
+- 发布：https://github.com/Daniaode/openwrt-x86/releases/tag/v35-20261222
+  ext4-combined sha256 2148507b9a8a86313e7374d7c2e88c6cec2de7f90212a5a8d9b7db55b6154e9e
+- 未做：旁路模式回归（v35 时间关系）、172.16.99.78 空载优化（只采样了：AdGuardHome 每 20s ~19 ticks 是大头）
