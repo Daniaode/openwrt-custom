@@ -718,3 +718,13 @@ VM 实测（v35 + 新 dns-stack-sync）：smartdns shunt → conf `server 127.0.
 - 发布：https://github.com/Daniaode/openwrt-x86/releases/tag/v38-20261230
   ext4-combined sha256 ad21e94807eb94fc90548e6318789d9b542fd9d6ba7963fe1942a86356f17212
 - 提交：be4400c（v38 修复）+ 本 docs
+
+## 2026-12-30 22:1x quickstart 问题根因（v39）
+- 现象：升级/刷了带新版 luci (26.334) 的 v38 后，quickstart 页面无法使用；78 上（quickstart 0.18）正常（升级过）
+- 根因：**镜像里打的是 quickstart 0.13.0 backend + luci-app-quickstart 0.12.10-r1**（LEDE package/custom 的老版本，资产是单 index.js 498KB 的老构建）
+  · 78 上是 kiddin9 feed 的 quickstart 0.18.0-r9 + luci-app-quickstart 0.18.0-r1-r58（新前端：index.js 指 app.js/card-runtime-v1.js、istanbul... 支持新 luci）
+  · v38 里的 0.12.10 前端与 luci 26.334（ucode dispatcher + lua-runtime）/新 iStore API 不兼容 → 页面挂掉
+- 修：把 quickstart 0.18.0-r9 + luci-app-quickstart 0.18.0-r1-r58 从 kiddin9 feed 的 ipk 里解出来，vendor 进 repo：
+  `packages/quickstart/files-root`、`packages/luci-app-quickstart/files-root`（自建 Makefile 直接 CP）
+- 验证：build host 编译出 quickstart_0.18.0-9_x86_64.ipk / luci-app-quickstart_0.18.0-r1-58_x86_64.ipk ✓
+- 标签 v39-20261230 (min-tag-seq 39)
