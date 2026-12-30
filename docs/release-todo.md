@@ -710,3 +710,11 @@ VM 实测（v35 + 新 dns-stack-sync）：smartdns shunt → conf `server 127.0.
 - LEDE 树 0185dc581(10-26) → pull 到 326cb3300(12-30)，276 commits：kernel 6.18.58 → **6.18.71**、uhttpd 2026-11-05、procd/rpcd/libubox/odhcpd/ustream-ssl 安全版本（已在 upstream）
 - 冲突处理：include/target.mk、netfilter.mk、ustream-ssl/uhttpd Makefile 取 upstream；953-shortcut-fe hack 保留；feeds update -a + sync-to-build
 - 标签 v38-20261230 (min-tag-seq 38)
+
+### v38 验收结果（2026-12-30）
+- v38 刷机（留配置）→ kernel **6.18.71** ✓；verify-v32 49/0 · verify-v33 8/0 · verify-v34 9/0（路由）
+- acl_config.lua nil-safe 已在镜像；在线更新 78 实测 start→DOWNLOADING（进度/速度每秒刷新）→VERIFIED ✓
+- v37 release 补了 RELEASE_SHA256SUMS；v38 release 含 6 资产（5 镜像+manifest + RELEASE_SHA256SUMS）
+- 发布：https://github.com/Daniaode/openwrt-x86/releases/tag/v38-20261230
+  ext4-combined sha256 ad21e94807eb94fc90548e6318789d9b542fd9d6ba7963fe1942a86356f17212
+- 提交：be4400c（v38 修复）+ 本 docs
