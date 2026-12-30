@@ -743,3 +743,10 @@ VM 实测（v35 + 新 dns-stack-sync）：smartdns shunt → conf `server 127.0.
 - 修：overrides/luci-base/ui.js（luci-base 26.361 的 ui.js + 守卫：selected 越界/childNodes 不存在就 return），apply.sh 加 copy
 - 复测：VM 全页 51 页巡检 **0 fail**（含 quickstart / passwall / AdGuardHome / online-update / speedlimit / multilink / logbox / ...）
 - verify-v32 49/0 · v33 8/0 · v34 9/0（router）
+
+### v38 r2 发布完成（2026-12-31 01:30）
+- release id 503930960 (v38-20261230) 资产已全部替换为 r2 构建（6 资产：4 镜像+manifest+RELEASE_SHA256SUMS）
+  ext4-combined sha256 4e55026193c9ac4f0f9a09d8431e248622e3818948fa53a117cc158ef53d5e5d
+  manifest sha256 ad09241283485b8ed330f9e37074d1cae32707966c6a2a5da178970dea0f9360
+- 全页巡检脚本位置：/root/.openclaw/workspace/fw-verify/{page-sweep.js,run.sh}
+- v38 r2 验收：verify-v32 49/0、v33 8/0、v34 9/0；51 页巡检 0 fail
