@@ -734,3 +734,12 @@ VM 实测（v35 + 新 dns-stack-sync）：smartdns shunt → conf `server 127.0.
 - 操作：feeds update 到最新（luci 0ad50b4→2241e0c9、packages 6464fe8、helloworld rebase 3e29e74）；LEDE HEAD 326cb3300（kernel 6.18.71）
 - 镜像会带 quickstart 0.18.0-r9 / luci-app-quickstart 0.18.0-r1-r58（vendor 进 repo）
 - tag 回到 v38-20261230（沿用 release 重新上传资产）
+
+### v38 重新发布（2026-12-31 00:xx）
+- quickstart 0.18 已 vendor（0.18.0-9 / 0.18.0-r1-58），rebuild DONE
+- Playwright 全页巡检（VM，51 页）发现：**/admin/services/openclash 页面 JS 抛错**
+  `initTabGroup: Cannot read properties of undefined (reading 'classList')`
+  根因：openclash 的模板（config_upload.htm）在 button 上写了 `data-tab`，新 luci-base (26.361) ui.js 的 tabs.init 把 `[data-tab]` 全当 pane → `menu.childNodes[selected]` 不存在 → 崩
+- 修：overrides/luci-base/ui.js（luci-base 26.361 的 ui.js + 守卫：selected 越界/childNodes 不存在就 return），apply.sh 加 copy
+- 复测：VM 全页 51 页巡检 **0 fail**（含 quickstart / passwall / AdGuardHome / online-update / speedlimit / multilink / logbox / ...）
+- verify-v32 49/0 · v33 8/0 · v34 9/0（router）

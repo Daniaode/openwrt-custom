@@ -168,3 +168,10 @@ echo "overrides applied"
 # dns_shunt=dnsmasq crash-loops with "cannot access directory".
 copy "$SRC/dnsmasq/files/dnsmasq.init" \
      "$TOPDIR/package/network/services/dnsmasq/files/dnsmasq.init"
+
+# luci-base ui.js: guard the tab group init against non-pane data-tab elements
+# (openclash's config_upload template puts data-tab on buttons -> new luci
+# 26.361 initTabGroup() dereferences a missing childNode and throws, making
+# /admin/services/openclash page error out).
+copy "$SRC/luci-base/ui.js" \
+     "$TOPDIR/feeds/luci/modules/luci-base/htdocs/luci-static/resources/ui.js"
