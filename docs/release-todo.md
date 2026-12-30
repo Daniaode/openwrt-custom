@@ -728,3 +728,9 @@ VM 实测（v35 + 新 dns-stack-sync）：smartdns shunt → conf `server 127.0.
   `packages/quickstart/files-root`、`packages/luci-app-quickstart/files-root`（自建 Makefile 直接 CP）
 - 验证：build host 编译出 quickstart_0.18.0-9_x86_64.ipk / luci-app-quickstart_0.18.0-r1-58_x86_64.ipk ✓
 - 标签 v39-20261230 (min-tag-seq 39)
+
+## 2026-12-30 22:4x v38 重新发布（全量最新 + quickstart 0.18）
+- 用户要求：所有软件升最新 + 重新发布 v38
+- 操作：feeds update 到最新（luci 0ad50b4→2241e0c9、packages 6464fe8、helloworld rebase 3e29e74）；LEDE HEAD 326cb3300（kernel 6.18.71）
+- 镜像会带 quickstart 0.18.0-r9 / luci-app-quickstart 0.18.0-r1-r58（vendor 进 repo）
+- tag 回到 v38-20261230（沿用 release 重新上传资产）
