@@ -183,7 +183,7 @@ proxy_prefix() {
 	case "$preset" in
 		direct)      p="" ;;
 		gh-proxy)    p="https://gh-proxy.com/" ;;
-		ghfast)      p="https://ghfast.top/" ;;
+		ghfast)      p="https://ghfast.top/" ;;	# 2026-12 起 NXDOMAIN，仅保留兼容旧配置
 		hk-gh-proxy) p="https://hk.gh-proxy.com/" ;;
 		custom)      p=$(uci_get github_proxy) ;;
 		*)           p="" ;;
@@ -373,7 +373,7 @@ cmd_unignore() {
 
 # Long-running; runs detached. Progress lands in $JOB and $PROG.
 cmd_download() {
-	local json tag url img sums_url avail want got total
+	local json tag url direct_url img sums_url avail want got total
 
 	# One worker at a time. See lock_acquire for why this is not optional.
 	if ! lock_acquire; then
@@ -426,6 +426,7 @@ cmd_download() {
 
 	# The proxy only ever wraps the download URLs; the API call above is
 	# always direct so a broken proxy cannot hide a genuine release.
+	direct_url="$url"
 	url=$(proxied_url "$url") || fail "the configured proxy was rejected" "proxy"
 	sums_url=$(proxied_url "$sums_url") || fail "the configured proxy was rejected" "proxy"
 
@@ -438,6 +439,14 @@ cmd_download() {
 
 	fetch_asset "$url" "$part" "$total"
 	rc=$?
+	# 代理挂了（DNS NXDOMAIN / 连不上 / 代理 5xx）时自动回退直连再试一次：
+	# 代理只是加速/绕限，直连多数网络可用。只有网络类错误才回退。
+	if [ "$rc" -ne 0 ] && [ -n "$(proxy_prefix)" ] && \
+	   { [ "$rc" = "5" ] || [ "$rc" = "6" ] || [ "$rc" = "7" ] || [ "$rc" = "22" ] || [ "$rc" = "28" ]; }; then
+		log "proxy download failed (curl $rc), retrying direct"
+		fetch_asset "$direct_url" "$part" "$total"
+		rc=$?
+	fi
 	[ "$rc" -eq 0 ] || {
 		msg=$(curl_reason "$rc"); r=${msg#*|}; m=${msg%|*}
 		rm -f "$part"
@@ -459,6 +468,7 @@ cmd_download() {
 	} | job_state "VERIFYING"
 
 	curl -fsS -L --max-time 60 -o "$DL_DIR/SHA256SUMS" "$sums_url" 2>/dev/null || \
+		curl -fsS -L --max-time 60 -o "$DL_DIR/SHA256SUMS" "${direct_url%/*}/RELEASE_SHA256SUMS" 2>/dev/null || \
 		fail "the checksum manifest could not be downloaded" "network"
 
 	want=$(grep -F " $img" "$DL_DIR/SHA256SUMS" 2>/dev/null | awk '{print $1}' | head -n1)

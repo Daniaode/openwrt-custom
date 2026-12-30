@@ -692,3 +692,21 @@ VM 实测（v35 + 新 dns-stack-sync）：smartdns shunt → conf `server 127.0.
 - 发布：https://github.com/Daniaode/openwrt-x86/releases/tag/v37-20261223
   ext4-combined sha256 f3f8e42845f91e55eb7c62e6d72c99a77a29f7da9ff668c9d7c6d429973a4274
 - 提交：6a4a3e4（security bumps）
+
+## 2026-12-30 v38：passwall ACL 页面崩溃 + 在线更新修复 + 上游升级
+
+### 1. passwall 访问控制添加报错（acl_config.lua:226）
+- 根因：`acl_config.lua` 里 `TCP_PROXY_DROP_PORTS = m:get("@global_forwarding[0]", "tcp_proxy_drop_ports")` 在老配置（无该 option）时为 nil → 拼接报错（78 可复现：无 tcp_proxy_drop_ports）
+- 修：6 个 global_forwarding 取值全部 `or "disable"/"80,443"/"1:65535"` 兜底（`acl_config.lua`）
+
+### 2. 在线更新（进度条/速度不显示 + 更新失败）
+- 根因 A：ghfast.top 域名已 NXDOMAIN（2026-12 起）→ 默认通道下载直接失败「DNS lookup of the download host failed」
+  - 修：默认/迁移到 gh-proxy；下载失败（curl 5/6/7/22/28）自动回退直连重试；checksum manifest 下载也加直连回退
+- 根因 B：GitHub release 少了 `RELEASE_SHA256SUMS` 资产（rel 脚本没上传）→ 下载完校验时 404「the checksum manifest could not be downloaded」
+  - 修：给 v37 release 补上传了 RELEASE_SHA256SUMS；并会在发布脚本里加（tools）
+- 进度/速度前端其实有（SPEED/PERCENT/ETA），78 实测下载中每秒刷新 ✓（1%→35%…），下载完 SHA256 校验 → STATE=VERIFIED ✓
+
+### 3. 上游升级
+- LEDE 树 0185dc581(10-26) → pull 到 326cb3300(12-30)，276 commits：kernel 6.18.58 → **6.18.71**、uhttpd 2026-11-05、procd/rpcd/libubox/odhcpd/ustream-ssl 安全版本（已在 upstream）
+- 冲突处理：include/target.mk、netfilter.mk、ustream-ssl/uhttpd Makefile 取 upstream；953-shortcut-fe hack 保留；feeds update -a + sync-to-build
+- 标签 v38-20261230 (min-tag-seq 38)

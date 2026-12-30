@@ -38,7 +38,7 @@ function stageLabel(state) {
 var PROXY_PRESETS = {
 	'direct':      '',
 	'gh-proxy':    'https://gh-proxy.com/',
-	'ghfast':      'https://ghfast.top/',
+	'ghfast':      'https://ghfast.top/', // 2026-12 NXDOMAIN，仅兼容旧配置
 	'hk-gh-proxy': 'https://hk.gh-proxy.com/',
 	'custom':      null
 };

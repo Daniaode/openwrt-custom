@@ -19,14 +19,15 @@ elif [ ! -s "$VER_FILE" ]; then
 	echo "unknown" > "$VER_FILE"
 fi
 
-# 默认通道是 ghfast。实测在构建机（172.16.99.13）与虚拟网关（172.16.99.110）上，
-# 只有 ghfast.top 两边都能用：直连在网关侧完全超时，hk.gh-proxy.com 掉到 ~0.09 MB/s。
+# 默认通道 gh-proxy：ghfast.top 自 2026-12 起 NXDOMAIN（域名已失效）。
+# 下载端有「代理失败→直连」回退（online-update cmd_download），所以默认走 gh-proxy 即使
+# 该代理不通也能退到直连。
 uci -q get online-update.main >/dev/null 2>&1 || {
 	uci -q batch <<-EOT
 		set online-update.main=online-update
 		set online-update.main.check_enabled='1'
 		set online-update.main.keep_config='1'
-		set online-update.main.proxy_preset='ghfast'
+		set online-update.main.proxy_preset='gh-proxy'
 		set online-update.main.github_proxy=''
 		commit online-update
 	EOT
@@ -34,9 +35,12 @@ uci -q get online-update.main >/dev/null 2>&1 || {
 
 # 老版本升级上来的系统会保留原有配置，补上缺失的代理键
 uci -q get online-update.main.proxy_preset >/dev/null 2>&1 || \
-	uci -q set online-update.main.proxy_preset='ghfast'
+	uci -q set online-update.main.proxy_preset='gh-proxy'
 uci -q get online-update.main.github_proxy >/dev/null 2>&1 || \
 	uci -q set online-update.main.github_proxy=''
+# 老配置里的 ghfast（域名已失效）迁到 gh-proxy
+[ "$(uci -q get online-update.main.proxy_preset)" = "ghfast" ] && \
+	uci -q set online-update.main.proxy_preset='gh-proxy'
 uci -q commit online-update >/dev/null 2>&1
 
 # 这个包没有守护进程：页面每次打开自己查一次，定时检查那一套需要常驻
