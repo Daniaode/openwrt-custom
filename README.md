@@ -139,3 +139,6 @@ DNS（baidu/youtube/google）、passwall 代理、speedlimit 上下行（5Mbit �
 — v35-20261222（历史）：留配置升级保留密码（删除 95-root-shadow-fix）+ passwall 三种 DNS 分流（chinadns-ng/dnsmasq/smartdns）都兼容 AdGuardHome
 
 - v36-20261222：收尾版 — 3 种 DNS 分流回归 + AdGuardHome 空载默认优化（cache on / querylog 不落盘）
+- v37-20261223：安全版 — uhttpd 预认证堆破坏（GHSA-788h-w5m4-j5xv，CVE-2026-53921）+ procd/rpcd/libubox/odhcpd/ustream-ssl 安全版本
+- v38-20261230：passwall acl_config nil 兜底 + 在线更新代理回退/RELEASE_SHA256SUMS + 内核 6.18.71 + quickstart 0.18 + openclash 页面（ui.js tab-group 守卫）；r2 重发（全量最新 feeds + 51 页巡检 0 fail）
+- v39-20270101：passwall 27.1.1 + 插件最新（sing-box 1.14.13 / smartdns 48.5 / geoview 0.2.9 / v2ray-geodata 12-31）+ ACL 崩溃自愈（passwall-acl-guard + rc.local/init 钩子，手动升级 passwall 后自动补） + 在线更新信道保存持久 + “Update online” 修复（luci 26.x createHandlerFn ev 参数最后）
