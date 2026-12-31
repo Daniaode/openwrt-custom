@@ -787,3 +787,9 @@ VM 实测（v35 + 新 dns-stack-sync）：smartdns shunt → conf `server 127.0.
   点击 Update online → Start download → UI 进度条 0→1→52→100%，detail 显示 “2.4 MB/s · 1m 5s left”，随后 Verifying SHA256，符合要求
 - verify-v32 版本断言 bump：passwall 27.1.1 / sing-box 1.14.13 (+geoview/smartdns/geoip/geosite)
 - verify-v34 第 5 节 ADG 断言改稳（直查 ADG + 动态 chnlist∩过滤表 域名），不再依赖 doubleclick
+
+### v39 发布（2027-01-01 04:3x）
+- release: https://github.com/Daniaode/openwrt-x86/releases/tag/v39-20270101 (id 505803858) 6 资产
+- ext4-combined sha256 665679596c2e49840a024e716da5f93648534b223cd80c8ca22ad98601cab003
+- manifest sha256 80c2329e9ad5510a3ed28f455fd49fe59b5bb6a263fac969d94d4d3db01cb2a9
+- README 加 v37/v38/v39 发布行
