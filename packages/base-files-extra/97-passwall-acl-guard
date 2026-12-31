@@ -1,0 +1,26 @@
+#!/bin/sh
+# passwall 访问控制页（acl_config.lua）在旧配置上崩溃：
+#   attempt to concatenate local 'TCP_PROXY_DROP_PORTS' (a nil value)
+# 因为 acl_config.lua 直接拼接 @global_forwarding[0].tcp_proxy_drop_ports，
+# 旧配置（从 26.x 升级上来）没有这个 option 就是 nil。上游到 27.1.1 仍未修。
+#
+# 手动 opkg 升级 luci-app-passwall 时，/etc/config/passwall 是保留的，但
+# 新包若补了默认值也不改现有 section；反过来，用户改配置可能把 option 删掉。
+# 所以：开机时（/etc/init.d/done 会跑 /etc/rc.local）以及 passwall 启动前
+# 都调用 passwall-acl-guard 补齐，确保以后手动升 passwall 也不会再犯。
+
+[ -n "$IPKG_INSTROOT" ] && exit 0
+
+[ -x /usr/sbin/passwall-acl-guard ] && /usr/sbin/passwall-acl-guard
+
+# 持久化：rc.local 每次 boot 末尾由 /etc/init.d/done 执行
+if [ -f /etc/rc.local ]; then
+	grep -q 'passwall-acl-guard' /etc/rc.local || \
+		sed -i 's|^exit 0|[ -x /usr/sbin/passwall-acl-guard ] \&\& /usr/sbin/passwall-acl-guard\nexit 0|' /etc/rc.local
+else
+	printf '#!/bin/sh\n[ -x /usr/sbin/passwall-acl-guard ] && /usr/sbin/passwall-acl-guard\nexit 0\n' > /etc/rc.local
+	chmod 755 /etc/rc.local
+fi
+
+logger -t passwall-acl-guard "installed (guard + rc.local hook)"
+exit 0

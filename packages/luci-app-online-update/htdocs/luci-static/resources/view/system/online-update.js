@@ -340,8 +340,7 @@ return view.extend({
 		var keepVal = (keep && keep.checked) ? '1' : '0';
 
 		uci.set('online-update', 'main', 'keep_config', keepVal);
-		uci.save();
-		uci.apply();
+		uci.save().then(function() { return uci.apply(); }).catch(function() {});
 
 		ui.showModal(_('Installing…'), [
 			E('p', { 'class': 'spinning' }, _('Writing the image. The device will reboot; the page will disconnect.'))
@@ -430,8 +429,13 @@ return view.extend({
 
 				uci.set('online-update', 'main', 'proxy_preset', p);
 				uci.set('online-update', 'main', 'github_proxy', v);
-				uci.save();
-				return uci.apply().then(function() {
+				/* uci.save() is async in LuCI 26.x and returns a Promise.
+				   Calling uci.apply() before it resolves applied an empty
+				   changeset; the reload then showed the old preset again.
+				   Chain save -> apply -> confirm before reloading. */
+				return uci.save().then(function() {
+					return uci.apply();
+				}).then(function() {
 					ui.addNotification(null, E('p', {},
 						_('Proxy saved. It applies to the next download only; verification still uses the release manifest.')),
 						'info');

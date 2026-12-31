@@ -1,0 +1,27 @@
+#!/bin/sh
+# 补齐 passwall @global_forwarding[0] 的 6 个 port option。
+# passwall 的 acl_config.lua（到 27.1.1 为止）直接把这些 option 拼进
+# translate 参数，缺项就是 nil → "attempt to concatenate local
+# 'TCP_PROXY_DROP_PORTS' (a nil value)"。幂等，可在开机/升级后反复调用。
+uci -q get passwall.@global_forwarding[0] >/dev/null 2>&1 || exit 0
+
+changed=0
+for kv in \
+	tcp_no_redir_ports=disable \
+	udp_no_redir_ports=disable \
+	tcp_proxy_drop_ports=disable \
+	udp_proxy_drop_ports=443 \
+	tcp_redir_ports=80,443 \
+	udp_redir_ports=1:65535
+do
+	k=${kv%%=*}; v=${kv#*=}
+	[ -n "$(uci -q get passwall.@global_forwarding[0].$k)" ] || {
+		uci -q set passwall.@global_forwarding[0].$k="$v"
+		changed=1
+	}
+done
+if [ "$changed" = "1" ]; then
+	uci -q commit passwall
+	logger -t passwall-acl-guard "filled missing @global_forwarding[0] port options"
+fi
+exit 0

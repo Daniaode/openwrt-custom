@@ -750,3 +750,28 @@ VM 实测（v35 + 新 dns-stack-sync）：smartdns shunt → conf `server 127.0.
   manifest sha256 ad09241283485b8ed330f9e37074d1cae32707966c6a2a5da178970dea0f9360
 - 全页巡检脚本位置：/root/.openclaw/workspace/fw-verify/{page-sweep.js,run.sh}
 - v38 r2 验收：verify-v32 49/0、v33 8/0、v34 9/0；51 页巡检 0 fail
+
+## 2027-01-01 v39：passwall 27.1.1 + 插件最新 + 在线更新修复 + 手动升级自愈
+
+### 1. passwall 访问控制页崩溃（27.1.1 上游仍有）
+- 根因：`acl_config.lua` 把 `@global_forwarding[0].tcp_proxy_drop_ports` 等 6 个 option 直接拼 translate → 旧配置缺项 = nil → 崩溃（78 上手动升级 27.1.1 后复现；行号 214）
+- 修三层：
+  a) `overrides/passwall-pkg/luci-app-passwall` 整体升级到 **27.1.1** + 6 个 option 的 `or` 兜底（重打我们 3 个本地补丁：smartdns 直连门控、helper_dnsmasq symlink→dir、init dns-stack-sync）
+  b) 新增 `packages/base-files-extra/root/usr/sbin/passwall-acl-guard`（幂等补齐 6 个 forwarding option）+ uci-defaults `97-passwall-acl-guard`（立即补一次 + 在 /etc/rc.local 装 boot hook）
+  c) passwall init（我们的 override）在 start/restart 前调 guard —— 今后手动 opkg 升级/重启 passwall 也会自动自愈
+- 78 实测：给 @global_forwarding[0] 补 tcp_proxy_drop_ports=disable 后，acl_config/<新section> 200 无报错
+
+### 2. passwall 插件最新（对照 Openwrt-Passwall/openwrt-passwall-packages main）
+- luci-app-passwall 26.12.13 → **27.1.1**
+- xray-core 26.11.9 → **26.12.31**；sing-box 1.14.10 → **1.14.13**
+- geoview 0.2.6 → **0.2.9**；v2ray-geodata → Loyalsoldier **20261231/20261230**（geoip/geosite 数据）
+- smartdns 47.1 → **48.5.20261230**；chinadns-ng 2025.08.09（已最新）；microsocks/hysteria/dns2socks/ipt2socks/shadowsocks*/simple-obfs/tcping/v2ray-plugin 5.57.0 均已最新
+
+### 3. 在线更新“下载信道保存后跳回原值”
+- 根因：LuCI 26.x `uci.save()` 是异步返回 Promise，`online-update.js` 里 `uci.save(); uci.apply();` 不等待 → empty changeset → reload 看到旧值
+- 修：`return uci.save().then(() => uci.apply())...`（save/apply 两处：proxy 保存、keep_config 保存）
+- 真机验证（Playwright）：在线更新页选 gh-proxy → 保存 → reload → 值保持
+- 在线更新进度条/实时速度：上一版已修（gh-proxy 默认 + 代理失败回退直连 + RELEASE_SHA256SUMS），本轮 VM 用 UI 再验一遍
+
+### 4. 其它
+- tag v39-20270101 (min-tag-seq 39)

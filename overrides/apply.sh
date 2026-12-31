@@ -155,6 +155,15 @@ copy "$SRC/sing-box/Makefile" "$TOPDIR/feeds/packages/net/sing-box/Makefile"
 copy "$SRC/mihomo/Makefile" "$TOPDIR/feeds/helloworld/mihomo/Makefile"
 copy "$SRC/hysteria/Makefile" "$TOPDIR/feeds/helloworld/hysteria/Makefile"
 
+# smartdns 47.1 -> 48.5.20261230 (passwall-packages main; DNS shunt smartdns uses it)
+copy "$SRC/smartdns/Makefile" "$TOPDIR/feeds/packages/net/smartdns/Makefile"
+
+# passwall plugins bumped to latest upstream passwall-packages (2027-01-01):
+# geoview 0.2.6 -> 0.2.9, v2ray-geodata -> Loyalsoldier 2026-12-31
+copy "$SRC/geoview/Makefile" "$TOPDIR/feeds/packages/net/geoview/Makefile"
+copy "$SRC/v2ray-geodata/Makefile" "$TOPDIR/feeds/packages/net/v2ray-geodata/Makefile"
+# sing-box 1.14.10 -> 1.14.13, xray-core 26.11.9 -> 26.12.31 (Makefiles above)
+
 # luci-app-passwall: run dns-stack-sync before the app reads its config. With
 # AdGuardHome in redirect mode both services claim LAN:53; whichever wins
 # disables the other (see /usr/sbin/dns-stack-sync in base-files-extra).
