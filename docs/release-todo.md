@@ -775,3 +775,7 @@ VM 实测（v35 + 新 dns-stack-sync）：smartdns shunt → conf `server 127.0.
 
 ### 4. 其它
 - tag v39-20270101 (min-tag-seq 39)
+
+### v39 fixes during build
+- xray-core 26.12.31 上游重构了模块注册（main/distro/all/all.go 只剩兼容占位、core/creators.go 集中注册；我们的 fork 补丁 anytls/naive/ssr/tuic… 打不上）→ **保持 26.11.9**（feed 最新）；其余插件已升
+- smartdns 48.5 自带 `lib/upgrade/keep.d/smartdns`（内容相同）→ 与 base-files 里我们那份冲突 → 移除我们 base-files 的 keep.d/smartdns（改由 smartdns 包提供）
