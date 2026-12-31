@@ -85,7 +85,17 @@ shunt=$(uci -q get passwall.@global[0].dns_shunt)
 echo "  (current dns_shunt=$shunt)"
 chk "nslookup -type=A baidu.com 127.0.0.1 | grep -q '^Address'" "当前 shunt 国内域名可解析（baidu）"
 chk "nslookup -type=A www.google.com 127.0.0.1 | grep -q '^Address'" "当前 shunt 海外域名可解析（google）"
-chk "nslookup -type=A doubleclick.net 127.0.0.1 | grep -q '0\.0\.0\.0'" "当前 shunt ADG 过滤生效（doubleclick→0.0.0.0）"
+# ADG 过滤：直查 ADG（不依赖 chnlist）+ 动态挑一个「chnlist ∩ ADG 过滤列表」的域名走完整链路
+# （写死 doubleclick.net 在 chnlist 更新后不再命中 → 假 FAIL；v34 期间曾踩过）
+adg_port=$(awk '/^  port:/{print $2; exit}' /etc/AdGuardHome.yaml 2>/dev/null); adg_port=${adg_port:-5553}
+chk "nslookup -port=$adg_port -type=A doubleclick.net 127.0.0.1 | grep -q '0\.0\.0\.0'" "ADG 过滤生效（直查 ADG :$adg_port）"
+flt=$(awk 'FILENAME ~ /chnlist$/ { a[$1]=1; next } /^\|\|/ { d=$0; sub(/^\|\|/,"",d); sub(/\^.*/, "", d); if (d in a) { print d; exit } }' \
+	/usr/share/passwall/rules/chnlist /etc/AdGuardHome/data/filters/*.txt 2>/dev/null)
+if [ -n "$flt" ]; then
+	chk "nslookup -type=A $flt 127.0.0.1 | grep -q '0\.0\.0\.0'" "当前 shunt ADG 过滤生效（链路 $flt→0.0.0.0）"
+else
+	ok "无 chnlist∩过滤列表样例域，跳过链路过滤断言"
+fi
 case "$shunt" in
 	dnsmasq)   chk "grep -q conf-dir= /tmp/dnsmasq.d/dnsmasq-passwall.conf" "dnsmasq shunt：主 dnsmasq 挂了 passwall conf-dir" ;;
 	smartdns)  chk "grep -q '127.0.0.1:5553\\|127.0.0.1#5553' /tmp/etc/passwall/acl/default/smartdns.conf" "smartdns shunt：direct 组指到 ADG" ;;

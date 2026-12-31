@@ -203,8 +203,9 @@ chk "[ \"\$(sysctl -n net.core.rmem_max 2>/dev/null)\" = 33554432 ]" "rmem_max=3
 chk "[ \"\$(sysctl -n net.ipv4.tcp_mtu_probing 2>/dev/null)\" = 1 ]" "tcp_mtu_probing=1"
 
 echo "== 6. 插件版本 =="
-for p in "luci-app-passwall 26.12.13" "adguardhome 1.0.2" "xray-core 26.11.9" \
-         "sing-box 1.14.10" "mihomo 1.19.35" "hysteria 2.14.1" "luci-app-memrelease 1.0.0"; do
+for p in "luci-app-passwall 27.1.1" "adguardhome 1.0.2" "xray-core 26.11.9" \
+         "sing-box 1.14.13" "mihomo 1.19.35" "hysteria 2.14.1" "luci-app-memrelease 1.0.0" \
+         "geoview 0.2.9" "smartdns 48.5" "v2ray-geoip 202612310016" "v2ray-geosite 202612302203"; do
 	n=${p%% *}; v=${p#* }
 	chk "opkg list-installed $n 2>/dev/null | grep -q '$v'" "$n $v"
 done

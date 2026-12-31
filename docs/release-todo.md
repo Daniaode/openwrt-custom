@@ -779,3 +779,11 @@ VM 实测（v35 + 新 dns-stack-sync）：smartdns shunt → conf `server 127.0.
 ### v39 fixes during build
 - xray-core 26.12.31 上游重构了模块注册（main/distro/all/all.go 只剩兼容占位、core/creators.go 集中注册；我们的 fork 补丁 anytls/naive/ssr/tuic… 打不上）→ **保持 26.11.9**（feed 最新）；其余插件已升
 - smartdns 48.5 自带 `lib/upgrade/keep.d/smartdns`（内容相同）→ 与 base-files 里我们那份冲突 → 移除我们 base-files 的 keep.d/smartdns（改由 smartdns 包提供）
+
+### v39 verification findings
+- online-update UI "Update online" 无反应：luci 26.x createHandlerFn 把额外参数放前、DOM event 放最后
+  → 我们 handler 老签名 (ev, check) 收到的是 check → ev.preventDefault 抛错 → modal 不弹
+  修：handleDownload(check, ev)/handleIgnore(tag, ev)/handleUnignore(tag, ev) + ev 判空；重新编译包并在 VM 实测：
+  点击 Update online → Start download → UI 进度条 0→1→52→100%，detail 显示 “2.4 MB/s · 1m 5s left”，随后 Verifying SHA256，符合要求
+- verify-v32 版本断言 bump：passwall 27.1.1 / sing-box 1.14.13 (+geoview/smartdns/geoip/geosite)
+- verify-v34 第 5 节 ADG 断言改稳（直查 ADG + 动态 chnlist∩过滤表 域名），不再依赖 doubleclick

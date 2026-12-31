@@ -299,8 +299,11 @@ return view.extend({
 		});
 	},
 
-	handleDownload: function(ev, check) {
-		ev.preventDefault();
+	/* LuCI 26.x createHandlerFn passes extra args first and the DOM event LAST
+	   (see ddns handleCreateDDnsRule(m, name, ..., ev)). The old (ev, check)
+	   order made ev.preventDefault throw -> the confirm modal never opened. */
+	handleDownload: function(check, ev) {
+		if (ev && ev.preventDefault) ev.preventDefault();
 		var view = this;
 
 		ui.showModal(_('Update to %s').format(check.LATEST || ''), [
@@ -372,16 +375,16 @@ return view.extend({
 		});
 	},
 
-	handleIgnore: function(ev, tag) {
-		ev.preventDefault();
+	handleIgnore: function(tag, ev) {
+		if (ev && ev.preventDefault) ev.preventDefault();
 		return run('ignore', [ tag ]).then(function() {
 			ui.addNotification(null, E('p', {}, _('You will not be reminded about %s.').format(tag)), 'info');
 			window.location.reload();
 		});
 	},
 
-	handleUnignore: function(ev, tag) {
-		ev.preventDefault();
+	handleUnignore: function(tag, ev) {
+		if (ev && ev.preventDefault) ev.preventDefault();
 		return run('unignore', [ tag ]).then(function() {
 			ui.addNotification(null, E('p', {}, _('Prompt restored for %s.').format(tag)), 'info');
 			window.location.reload();
